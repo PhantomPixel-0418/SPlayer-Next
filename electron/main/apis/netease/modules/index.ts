@@ -35,6 +35,16 @@ import record_recent_song from "./record_recent_song";
 import user_subcount from "./user_subcount";
 import deviceinfo_center_upload from "./deviceinfo_center_upload";
 
+import pl_count from "./pl_count";
+import msg_private from "./msg_private";
+import msg_private_history from "./msg_private_history";
+import msg_private_revoke from "./msg_private_revoke";
+import msg_comments from "./msg_comments";
+import msg_forwards from "./msg_forwards";
+import msg_notices from "./msg_notices";
+import send_text from "./send_text";
+import send_image from "./send_image";
+
 import cloudsearch from "./cloudsearch";
 import search from "./search";
 import search_default from "./search_default";
@@ -147,6 +157,16 @@ export const modules: Record<string, NeteaseModule> = {
   record_recent_song,
   user_subcount,
   deviceinfo_center_upload,
+
+  pl_count,
+  msg_private,
+  msg_private_history,
+  msg_private_revoke,
+  msg_comments,
+  msg_forwards,
+  msg_notices,
+  send_text,
+  send_image,
 
   cloudsearch,
   search,

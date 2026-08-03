@@ -1,5 +1,5 @@
-import { app, clipboard, ClipboardItem, dialog, ipcMain, shell } from "electron";
-import { stat, writeFile } from "node:fs/promises";
+import { app, clipboard, ClipboardItem, dialog, ipcMain, nativeImage, shell } from "electron";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join, basename, extname } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Track } from "@shared/types/player";
@@ -17,6 +17,16 @@ import { consumePendingAudioFiles } from "@main/services/externalFile";
 import { testNetworkProxy } from "@main/utils/proxy";
 import { store } from "@main/store";
 import { lookupDownloadedFile } from "@main/services/downloadManager";
+
+/**
+ * 只保留文件名的末段并清洗路径非法字符
+ * @param fileName - 用户或远端提供的文件名
+ * @returns 可安全拼接进目录的文件名
+ */
+const sanitizeFileName = (fileName: string): string =>
+  basename(fileName)
+    .replace(/[\\/:*?"<>|]/g, " ")
+    .trim();
 
 /**
  * 注册系统相关的 IPC 事件
@@ -119,6 +129,58 @@ export const registerSystemIpc = (): void => {
     return { success: true, data: buf };
   });
 
+  // 写入临时文件后交给系统图片查看器打开
+  ipcMain.handle("system:openImage", async (_event, data: ArrayBuffer, fileName: string) => {
+    try {
+      const sourceExt = extname(sanitizeFileName(fileName)).toLowerCase();
+      const extension = /^\.(?:jpe?g|png|webp|gif|bmp)$/.test(sourceExt) ? sourceExt : ".png";
+      const dir = join(app.getPath("temp"), "SPlayer-Next", "image-preview");
+      await mkdir(dir, { recursive: true });
+      const target = join(dir, `preview${extension}`);
+      await writeFile(target, Buffer.from(data));
+      const error = await shell.openPath(target);
+      return error ? { success: false, error } : { success: true };
+    } catch (error) {
+      systemLog.error("[system] openImage failed", error);
+      return { success: false, error: String(error) };
+    }
+  });
+
+  // 将图片写入系统剪贴板
+  ipcMain.handle("system:copyImage", async (_event, data: ArrayBuffer) => {
+    try {
+      const image = nativeImage.createFromBuffer(Buffer.from(data));
+      if (image.isEmpty()) return { success: false, error: "invalid image" };
+      const png = new Blob([new Uint8Array(image.toPNG())], { type: "image/png" });
+      await clipboard.write([new ClipboardItem({ "image/png": png })]);
+      return { success: true };
+    } catch (error) {
+      systemLog.error("[system] copyImage failed", error);
+      return { success: false, error: String(error) };
+    }
+  });
+
+  // 通过系统对话框另存图片
+  ipcMain.handle("system:saveFileAs", async (_event, data: ArrayBuffer, fileName: string) => {
+    try {
+      const safeName = sanitizeFileName(fileName);
+      if (!safeName || safeName === "." || safeName === "..") {
+        return { success: false, error: "invalid file name" };
+      }
+      const options = { defaultPath: join(app.getPath("pictures"), safeName) };
+      const win = getMainWindow();
+      const result = win
+        ? await dialog.showSaveDialog(win, options)
+        : await dialog.showSaveDialog(options);
+      if (result.canceled || !result.filePath) return { success: false, canceled: true };
+      await writeFile(result.filePath, Buffer.from(data));
+      return { success: true, path: result.filePath };
+    } catch (error) {
+      systemLog.error("[system] saveFileAs failed", error);
+      return { success: false, error: String(error) };
+    }
+  });
+
   // 弹出保存对话框让用户选择位置，默认指向下载目录
   ipcMain.handle(
     "system:saveFile",
@@ -130,9 +192,7 @@ export const registerSystemIpc = (): void => {
     ): Promise<{ success: boolean; path?: string; canceled?: boolean; error?: string }> => {
       try {
         // 只取末段并清洗非法字符
-        const safeName = basename(fileName)
-          .replace(/[\\/:*?"<>|]/g, " ")
-          .trim();
+        const safeName = sanitizeFileName(fileName);
         if (!safeName || safeName === "." || safeName === "..") {
           return { success: false, error: "invalid file name" };
         }

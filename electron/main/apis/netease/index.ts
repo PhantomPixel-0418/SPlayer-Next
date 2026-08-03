@@ -105,6 +105,15 @@ const NON_CACHEABLE: ReadonlySet<string> = new Set([
   "video_detail_info",
   "video_sub",
   "resource_like",
+  "pl_count",
+  "msg_private",
+  "msg_private_history",
+  "msg_private_revoke",
+  "msg_comments",
+  "msg_forwards",
+  "msg_notices",
+  "send_text",
+  "send_image",
 ]);
 
 /** 无需初始化平台匿名登录态的公开接口 */
