@@ -152,7 +152,6 @@ let searchGeneration = 0;
 
 const error = ref("");
 
-/** 派发到 apis 层的统一调用 */
 /** 视频结果转为通用封面卡片 */
 const searchVideoCovers = async (
   platform: Platform,
@@ -164,6 +163,7 @@ const searchVideoCovers = async (
   return { ...result, items: result.items.map(videoToCoverItem) };
 };
 
+/** 派发到 apis 层的统一调用 */
 const fetchers = {
   songs: searchSongs,
   albums: searchAlbums,

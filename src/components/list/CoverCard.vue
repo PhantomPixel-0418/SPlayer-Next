@@ -58,7 +58,7 @@ const durationText = computed(() =>
       <!-- 简介：悬停时从底部滑出 -->
       <div
         v-if="type === 'video' && item.description"
-        class="pointer-events-none absolute inset-x-0 bottom-0 z-10 line-clamp-3 translate-y-full bg-gradient-to-t from-black/80 via-black/55 to-transparent px-2.5 pb-8 pt-8 text-[11px] leading-snug text-white/90 transition-transform duration-300 group-hover:translate-y-0"
+        class="pointer-events-none absolute inset-x-0 bottom-0 z-10 line-clamp-3 translate-y-full bg-gradient-to-t from-black/80 via-black/55 to-transparent pb-2 pl-2.5 pr-16 pt-8 text-[11px] leading-snug text-white/90 transition-transform duration-300 group-hover:translate-y-0"
       >
         {{ item.description }}
       </div>

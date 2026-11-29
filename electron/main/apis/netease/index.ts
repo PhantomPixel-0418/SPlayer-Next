@@ -135,7 +135,88 @@ const sessionRealIp = (): string => {
 /** 内存缓存 */
 let sessionCache: Record<string, string> | null = null;
 let sessionVersion = 0;
+/** 当前会话对应的登录账号，凭据变化时失效，登录状态查询成功后恢复 */
+let sessionAccountId: number | null = null;
+/** 账号确认任务，按会话版本隔离，避免新会话等待旧会话的确认 */
+let accountConfirmTask: { version: number; promise: Promise<void> } | null = null;
 let anonymousSessionPromise: Promise<void> | null = null;
+
+interface AccountPayload {
+  data?: AccountPayload;
+  profile?: { userId?: number };
+  account?: { id?: number; anonimous?: boolean };
+}
+
+/**
+ * 从登录状态响应中读取账号 id
+ * @param body - login_status 的响应正文
+ * @returns 登录账号 id；游客或缺少账号信息时返回 null
+ */
+const readAccountId = (body: unknown): number | null => {
+  const payload = (body ?? {}) as AccountPayload;
+  const data = payload.data ?? payload;
+  if (data.account?.anonimous) return null;
+  const id = Number(data.profile?.userId ?? data.account?.id);
+  return Number.isFinite(id) && id > 0 ? id : null;
+};
+
+/**
+ * 登录状态响应是否足以作为账号身份依据
+ * @param res - 请求结果
+ * @returns 是否为 HTTP 200 且业务 code 为 200
+ */
+const isAuthoritativeStatusResponse = (res: { status: number; body: any }): boolean => {
+  if (res.status !== 200) return false;
+  const payload = (res.body ?? {}) as { code?: unknown; data?: { code?: unknown } };
+  const code = Number(payload.code ?? payload.data?.code);
+  return code === 200;
+};
+
+/** 会话身份与发起账号不一致时的统一响应 */
+const sessionConflict = (): { status: number; body: any } => ({
+  status: 409,
+  body: { code: 409, msg: "发起操作的账号已变更，操作已取消" },
+});
+
+/** 确认默认会话的登录账号，身份未绑定时先查询登录状态 */
+const confirmSessionAccount = async (): Promise<void> => {
+  while (sessionAccountId === null) {
+    const version = sessionVersion;
+    let task = accountConfirmTask;
+    if (!task || task.version !== version) {
+      /** 只合并同一会话的并发确认，旧会话的任务不能阻塞新会话 */
+      const promise = (async () => {
+        try {
+          await callNetease("login_status", { timestamp: Date.now(), _noCache: true });
+        } catch {
+          /** 查询失败时保持未绑定，写请求会返回冲突而不是落到未知账号 */
+        }
+      })();
+      task = { version, promise };
+      accountConfirmTask = task;
+    }
+    try {
+      await task.promise;
+    } finally {
+      /** 只清理本任务，避免旧会话的 finally 覆盖新会话的任务 */
+      if (accountConfirmTask === task) accountConfirmTask = null;
+    }
+    /** 等待期间会话再次变化时，需要为当前会话重新确认 */
+    if (version === sessionVersion) return;
+  }
+};
+
+/**
+ * 确认期望账号仍是当前默认会话
+ * @param expectedUserId - 发起写请求时的账号 id
+ * @returns 是否允许继续请求
+ */
+const ensureExpectedAccount = async (expectedUserId: number): Promise<boolean> => {
+  if (!(Number.isFinite(expectedUserId) && expectedUserId > 0)) return true;
+  if (sessionAccountId === expectedUserId) return true;
+  await confirmSessionAccount();
+  return sessionAccountId === expectedUserId;
+};
 
 const syncDeviceState = (session: Record<string, string>): void => {
   if (session.deviceId) setDeviceId(session.deviceId);
@@ -151,7 +232,11 @@ const loadSession = (): Record<string, string> => {
 };
 
 const persistSession = (cookies: Record<string, string>): void => {
-  if (loadSession().MUSIC_U !== cookies.MUSIC_U) resetWebClientSession();
+  if (loadSession().MUSIC_U !== cookies.MUSIC_U) {
+    resetWebClientSession();
+    /** 登录凭据已更换，旧账号身份立即失效，直到登录状态查询确认新账号 */
+    sessionAccountId = null;
+  }
   sessionVersion++;
   sessionCache = cookies;
   syncDeviceState(cookies);
@@ -179,6 +264,7 @@ export const mergeNeteaseCookies = (patch: Record<string, string>): void => {
 export const clearNeteaseCookies = (): void => {
   resetWebClientSession();
   sessionVersion++;
+  sessionAccountId = null;
   sessionCache = {};
   setAnonymousToken("");
   resetXeapiKey();
@@ -239,8 +325,14 @@ export const callNetease = async (
   params: Record<string, unknown> = {},
 ): Promise<{ status: number; body: any }> => {
   /** 显式刷新仍然写入最新结果，只跳过读取，避免旧缓存继续被普通请求命中 */
-  const { _noCache, ...callParams } = params;
+  const { _noCache, _expectedUserId, ...callParams } = params;
   const bypassCache = _noCache === true;
+  const expectedUserId = Number(_expectedUserId);
+  const hasExpectedAccount = Number.isFinite(expectedUserId) && expectedUserId > 0;
+  /** 会话已被替换时，排队中的旧账号写请求不能落到新凭据上 */
+  if (hasExpectedAccount && !(await ensureExpectedAccount(expectedUserId))) {
+    return sessionConflict();
+  }
   // 原始业务路径复用同一登录态与加密层，不接受完整 URL 或路径跳转
   const rawPath = /^\/api\/[a-zA-Z0-9_/-]+$/.test(name);
   const fn = Object.hasOwn(modules, name)
@@ -273,6 +365,10 @@ export const callNetease = async (
     name === "register_anonimous";
   if (!isSessionEndpoint && !SESSIONLESS.has(name) && callParams.cookie === undefined) {
     await ensureNeteaseAnonymousSession();
+    /** 等待匿名会话期间凭据可能被替换，读取凭据前再次确认发起账号 */
+    if (hasExpectedAccount && !(await ensureExpectedAccount(expectedUserId))) {
+      return sessionConflict();
+    }
   }
   const session = loadSession();
 
@@ -310,6 +406,15 @@ export const callNetease = async (
     return { status: res.status, body: res.body };
   }
 
+  /** 仅默认会话的权威登录状态查询可以绑定账号，临时失败保留原身份 */
+  if (
+    name === "login_status" &&
+    callParams.cookie === undefined &&
+    isAuthoritativeStatusResponse(res)
+  ) {
+    sessionAccountId = readAccountId(res.body);
+  }
+
   /** 保留登录续期和网页 SDK 产生的会话状态 */
   if (SESSION_MUTATING.has(name)) {
     const patch = parseSetCookie(res.cookie ?? []);
@@ -322,6 +427,11 @@ export const callNetease = async (
       persistSession({ ...loadSession(), ...patch });
       cacheClear();
     }
+  }
+
+  /** 续期可能替换 MUSIC_U 并清空身份，立即重新确认，避免后续写请求被误判为换号 */
+  if (name === "login_refresh" && sessionAccountId === null) {
+    await confirmSessionAccount();
   }
 
   const value = { status: res.status, body: res.body };

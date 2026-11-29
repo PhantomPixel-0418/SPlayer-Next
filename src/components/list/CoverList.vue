@@ -54,9 +54,6 @@ const { t } = useI18n();
 const { copy } = useCopyText();
 const { isFloatingBar, PLAYER_BAR_GAP } = useFloatingPlayerBar();
 
-/** 右键菜单当前对应的视频卡片 */
-const contextItem = ref<CoverItem | null>(null);
-
 /** 视频卡片右键菜单 */
 const videoMenuItems = computed<DropdownMenuItem[]>(() => [
   { key: "play", label: t("video.menu.play"), icon: markRaw(IconLucidePlay) },
@@ -73,10 +70,9 @@ const videoMenuItems = computed<DropdownMenuItem[]>(() => [
 /**
  * 执行视频卡片右键菜单
  * @param key - 菜单项标识
+ * @param item - 触发菜单的视频卡片
  */
-const handleVideoMenuSelect = async (key: string): Promise<void> => {
-  const item = contextItem.value;
-  if (!item) return;
+const handleVideoMenuSelect = async (key: string, item: CoverItem): Promise<void> => {
   switch (key) {
     case "play":
       navigateToVideo(item.id, item.videoKind ?? "mv");
@@ -203,7 +199,7 @@ const getRowKey = (row: Row): string => row.id;
           <SContextMenu
             v-if="type === 'video'"
             :items="videoMenuItems"
-            @select="handleVideoMenuSelect"
+            @select="(key) => handleVideoMenuSelect(key, item)"
           >
             <CoverCard
               :item="item"
@@ -211,7 +207,6 @@ const getRowKey = (row: Row): string => row.id;
               :rounded="rounded"
               :fallback="fallback"
               @click="emit('click', item)"
-              @contextmenu="contextItem = item"
             />
           </SContextMenu>
           <CoverCard
@@ -237,14 +232,17 @@ const getRowKey = (row: Row): string => row.id;
     }"
   >
     <template v-for="item in items" :key="item.id">
-      <SContextMenu v-if="type === 'video'" :items="videoMenuItems" @select="handleVideoMenuSelect">
+      <SContextMenu
+        v-if="type === 'video'"
+        :items="videoMenuItems"
+        @select="(key) => handleVideoMenuSelect(key, item)"
+      >
         <CoverCard
           :item="item"
           :type="type"
           :rounded="rounded"
           :fallback="fallback"
           @click="emit('click', item)"
-          @contextmenu="contextItem = item"
         />
       </SContextMenu>
       <CoverCard

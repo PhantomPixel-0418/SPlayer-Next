@@ -4,14 +4,7 @@ defineOptions({ name: "VideoPage" });
 import type { MusicCommentItem } from "@shared/types/comment";
 import type { CoverItem } from "@/types/artist";
 import type { VideoDetail, VideoKind, VideoSource } from "@/types/video";
-import {
-  getRelatedVideos,
-  getVideoComments,
-  getVideoDetail,
-  getVideoSources,
-  setVideoLiked,
-  setVideoSubscribed,
-} from "@/apis/video";
+import { getRelatedVideos, getVideoComments, getVideoDetail, getVideoSources } from "@/apis/video";
 import { videoToCoverItem } from "@/utils/format/video";
 import { getVideoShareUrl } from "@/utils/format/shareUrl";
 import { navigateToVideo } from "@/utils/navigate";
@@ -25,6 +18,8 @@ import { toast } from "@/composables/useToast";
 import { useFloatingPlayerBar } from "@/composables/useFloatingPlayerBar";
 import * as playerCore from "@/core/player";
 import artistFallback from "@/assets/images/artist.jpg";
+import plyrSprite from "@/assets/images/plyr.svg?url";
+import blankVideo from "@/assets/media/blank.mp4?url";
 import Plyr from "plyr";
 import "plyr/dist/plyr.css";
 import IconLucideMessageCircle from "~icons/lucide/message-circle";
@@ -51,21 +46,31 @@ const kind = computed<VideoKind>(() => (route.query.type === "video" ? "video" :
 const videoId = computed(() => String(route.query.id ?? "").trim());
 
 const videoRef = shallowRef<HTMLVideoElement | null>(null);
+/** 播放器宿主 key，重试时强制重新挂载 video 节点 */
+const playerKey = ref(0);
 const videoPlayer = shallowRef<Plyr | null>(null);
 const detail = shallowRef<VideoDetail | null>(null);
 const sources = shallowRef<VideoSource[]>([]);
 const related = shallowRef<CoverItem[]>([]);
 const loading = ref(false);
 const error = ref("");
+/** 播放地址加载中，详情与评论可先行展示 */
+const sourcesLoading = ref(false);
 /** 播放地址为空时的可重试错误态 */
 const sourceError = ref(false);
 const sourceRetrying = ref(false);
+/** 视频是否正在播放，用于暂停之后才进入播放状态的音乐 */
+const videoPlaying = ref(false);
 const errorOverlayRef = ref<HTMLDivElement | null>(null);
-/** 加载代次，切歌时丢弃旧响应 */
+/** 页面加载代次，切歌或切账号时丢弃旧响应，评论与互动请求只受它控制 */
 let loadToken = 0;
+/** 播放源请求代次，重试播放地址时只推进它，不使当前页的评论与互动请求失效 */
+let sourceToken = 0;
 
 const detailRef = computed(() => detail.value);
 const artist = computed(() => detail.value?.artists[0]);
+/** 当前登录账号标识，用于账号切换后刷新互动状态 */
+const accountId = computed(() => user.profile?.userId ?? null);
 const publishText = computed(() => {
   const time = detail.value?.publishTime;
   if (!time) return "";
@@ -90,6 +95,9 @@ const playerOptions: Plyr.Options = {
   ratio: "16:9",
   invertTime: false,
   autoplay: true,
+  /** 使用本地图标与空白视频，避免桌面端依赖 Plyr CDN */
+  iconUrl: plyrSprite,
+  blankVideo,
   /** 全屏目标设为外层容器，保证错误覆盖层随播放器一起全屏 */
   fullscreen: { container: ".video-player" },
   quality: {
@@ -117,15 +125,31 @@ const pauseMusic = (): void => {
   if (status.isPlaying) void playerCore.pause();
 };
 
+/** 音乐在视频播放期间才进入播放状态时，同样暂停，避免声音叠加 */
+watch(
+  () => status.isPlaying,
+  (playing) => {
+    if (playing && videoPlaying.value) pauseMusic();
+  },
+);
+
 /** Plyr 类型声明未暴露运行时配置，更新清晰度白名单需直接访问 config */
 type PlyrWithConfig = Plyr & { config: Plyr.Options };
+
+/** 按清晰度从高到低排列的播放源 */
+const sortedSources = computed(() => [...sources.value].sort((a, b) => b.quality - a.quality));
+
+/** 已尝试失败的清晰度，媒体错误时依次降档 */
+const attemptedQualities = new Set<number>();
+/** 当前清晰度，媒体错误时 media.currentSrc 可能为空，需自行记录 */
+let currentQuality: number | null = null;
 
 /** 应用当前清晰度列表到 Plyr */
 const applySource = (): void => {
   const current = videoPlayer.value;
   const data = detail.value;
   if (!current || !data || !sources.value.length) return;
-  const sorted = [...sources.value].sort((a, b) => b.quality - a.quality);
+  const sorted = sortedSources.value;
   const qualityOptions = [...new Set(sorted.map((item) => item.quality))];
   /** 清晰度菜单按 config.quality.options 白名单过滤，需同步实际可用档位 */
   const player = current as PlyrWithConfig;
@@ -144,6 +168,9 @@ const applySource = (): void => {
       size: item.quality,
     })),
   };
+  /** Plyr 可能已按上次选择或默认值选档，优先记录真实档位 */
+  const selected = Number((player.config.quality as { selected?: number }).selected);
+  currentQuality = Number.isFinite(selected) ? selected : (qualityOptions[0] ?? null);
 };
 
 /** 初始化 Plyr */
@@ -151,12 +178,36 @@ const initPlayer = (): void => {
   if (!videoRef.value || videoPlayer.value) return;
   const instance = new Plyr(videoRef.value, playerOptions);
   instance.on("playing", () => {
+    videoPlaying.value = true;
     sourceError.value = false;
     pauseMusic();
   });
-  /** 播放地址非空但媒体加载失败时，同样进入可重试错误态 */
+  instance.on("pause", () => {
+    videoPlaying.value = false;
+  });
+  instance.on("ended", () => {
+    videoPlaying.value = false;
+  });
+  instance.on("qualitychange", (event: Event) => {
+    const quality = Number((event as CustomEvent<{ quality?: number }>).detail?.quality);
+    if (Number.isFinite(quality)) currentQuality = quality;
+  });
+  /** 媒体加载失败时先自动降档，全部档位都失败再进入可重试错误态 */
   instance.on("error", () => {
     if (videoPlayer.value !== instance) return;
+    const quality = Number(instance.quality);
+    const failed = Number.isFinite(quality) ? quality : currentQuality;
+    if (failed != null) attemptedQualities.add(failed);
+    const next = sortedSources.value.find((item) => !attemptedQualities.has(item.quality));
+    if (next) {
+      currentQuality = next.quality;
+      /** 写入实例当前媒体元素：Plyr 换源会重建 video，模板 ref 可能指向已移除的旧节点 */
+      const media = (instance as unknown as { media?: HTMLVideoElement & { quality?: number } })
+        .media;
+      if (media) media.quality = next.quality;
+      return;
+    }
+    videoPlaying.value = false;
     sourceError.value = true;
   });
   videoPlayer.value = instance;
@@ -186,22 +237,62 @@ watch(sourceError, async (failed) => {
 const detailQualities = (data: VideoDetail): number[] =>
   data.qualities.length ? data.qualities.map((item) => item.br) : [1080, 720, 480, 240];
 
-/** 重新获取播放地址，不重新加载详情与评论 */
+/**
+ * 加载播放地址，详情已先行展示
+ * @param data - 视频详情
+ */
+const loadSources = async (data: VideoDetail): Promise<void> => {
+  const token = ++sourceToken;
+  sourcesLoading.value = true;
+  try {
+    const list = await getVideoSources(kind.value, videoId.value, detailQualities(data));
+    if (token !== sourceToken) return;
+    sources.value = list;
+    sourceError.value = !list.length;
+    if (list.length) applySource();
+  } catch {
+    if (token === sourceToken) sourceError.value = true;
+  } finally {
+    if (token === sourceToken) sourcesLoading.value = false;
+  }
+};
+
+/** 重新获取播放地址并重建播放器，不重新加载详情与评论 */
 const retrySources = async (): Promise<void> => {
   const data = detail.value;
   if (!data || sourceRetrying.value) return;
-  const token = loadToken;
+  /** 只推进播放源代次，使在途的 loadSources 结果过期，不影响评论与互动请求 */
+  const token = ++sourceToken;
   sourceRetrying.value = true;
+  sourceError.value = false;
+  videoPlaying.value = false;
+  sourcesLoading.value = true;
+  attemptedQualities.clear();
+  currentQuality = null;
   try {
     const list = await getVideoSources(kind.value, videoId.value, detailQualities(data));
-    if (token !== loadToken) return;
+    if (token !== sourceToken) return;
     sources.value = list;
-    sourceError.value = !list.length;
-    if (!list.length) return;
-    initPlayer();
-    applySource();
+    if (!list.length) {
+      sourceError.value = true;
+      return;
+    }
+    /** 完整销毁后重建，避免复用实例累积指向已移除媒体元素的监听器 */
+    const player = videoPlayer.value;
+    videoPlayer.value = null;
+    player?.destroy();
+    /** Plyr 销毁后可见节点可能是克隆节点，更新宿主 key 让 Vue 重新挂载 video */
+    playerKey.value++;
+    await nextTick();
+    if (videoRef.value) initPlayer();
+    else sourceError.value = true;
+  } catch {
+    if (token === sourceToken) sourceError.value = true;
   } finally {
-    if (token === loadToken) sourceRetrying.value = false;
+    if (token === sourceToken) {
+      sourceRetrying.value = false;
+      sourcesLoading.value = false;
+    }
   }
 };
 
@@ -212,6 +303,12 @@ interface CommentState {
   page: number;
   loading: boolean;
   loaded: boolean;
+  /** 加载失败信息，用于区分「无评论」与「加载失败」 */
+  error: string;
+  /** 失败页，重试时回到该页 */
+  failedPage: number;
+  /** 各页最后一条评论的时间，作为下一页的时间游标 */
+  pageLastTimes: number[];
 }
 
 type CommentTabKey = "hot" | "new";
@@ -220,8 +317,26 @@ const COMMENT_LIMIT = 20;
 
 const commentTab = ref<CommentTabKey>("hot");
 const comments = reactive<Record<CommentTabKey, CommentState>>({
-  hot: { list: [], total: 0, page: 1, loading: false, loaded: false },
-  new: { list: [], total: 0, page: 1, loading: false, loaded: false },
+  hot: {
+    list: [],
+    total: 0,
+    page: 1,
+    loading: false,
+    loaded: false,
+    error: "",
+    failedPage: 1,
+    pageLastTimes: [],
+  },
+  new: {
+    list: [],
+    total: 0,
+    page: 1,
+    loading: false,
+    loaded: false,
+    error: "",
+    failedPage: 1,
+    pageLastTimes: [],
+  },
 });
 /** 各分类评论请求代次，用于丢弃过期响应 */
 const commentRequests: Record<CommentTabKey, number> = { hot: 0, new: 0 };
@@ -248,6 +363,9 @@ const resetComments = (): void => {
     state.page = 1;
     state.loading = false;
     state.loaded = false;
+    state.error = "";
+    state.failedPage = 1;
+    state.pageLastTimes = [];
   }
   commentTab.value = "hot";
 };
@@ -264,26 +382,43 @@ const loadComments = async (tab: CommentTabKey, page = 1, refresh = false): Prom
   const token = loadToken;
   const request = ++commentRequests[tab];
   state.loading = true;
+  state.error = "";
   try {
+    const offset = (page - 1) * COMMENT_LIMIT;
+    /** 最新评论接口的 offset 上限为 5000，超出后改用目标页前页最后一条评论的时间游标 */
+    const before = tab === "new" && offset >= 5000 ? (state.pageLastTimes[page - 1] ?? 0) : 0;
     const data = await getVideoComments(
       kind.value,
       videoId.value,
-      (page - 1) * COMMENT_LIMIT,
+      before ? 0 : offset,
       COMMENT_LIMIT,
       tab === "hot",
       refresh,
+      before,
     );
     if (token !== loadToken || request !== commentRequests[tab]) return;
     state.list = data.list;
     state.total = data.total;
     state.page = page;
     state.loaded = true;
+    /** 刷新后旧页游标失效，需从最新一页重新建立 */
+    if (refresh) state.pageLastTimes = [];
+    const lastTime = data.list[data.list.length - 1]?.time;
+    if (lastTime) state.pageLastTimes[page] = lastTime;
   } catch (err) {
     if (token !== loadToken || request !== commentRequests[tab]) return;
-    toast.error(err instanceof Error && err.message ? err.message : t("video.comments.failed"));
+    state.error = err instanceof Error && err.message ? err.message : t("video.comments.failed");
+    state.failedPage = page;
+    toast.error(state.error);
   } finally {
     if (token === loadToken && request === commentRequests[tab]) state.loading = false;
   }
+};
+
+/** 重试上一次失败的评论页 */
+const retryComments = (): void => {
+  const state = comments[commentTab.value];
+  void loadComments(commentTab.value, state.failedPage);
 };
 
 /** 刷新评论（与歌曲评论一致，同时重拉两个分类的首屏以刷新 tab 计数） */
@@ -303,14 +438,21 @@ watch(commentTab, (tab) => {
   if (!comments[tab].loaded) void loadComments(tab, 1);
 });
 
-/** 翻页 */
+/**
+ * 切换评论页码
+ * @param delta - 相对当前页的偏移，-1 为上一页，1 为下一页
+ */
 const changeCommentPage = async (delta: number): Promise<void> => {
   const next = Math.min(commentMaxPage.value, Math.max(1, activePage.value.page + delta));
   if (next === activePage.value.page) return;
   await loadComments(commentTab.value, next);
 };
 
-/** 加载相关推荐（按歌手拉取同歌手 MV，接口未个性化时 simi_mv 恒定返回同一组访谈） */
+/**
+ * 加载相关推荐（按歌手拉取同歌手 MV，接口未个性化时 simi_mv 恒定返回同一组访谈）
+ * @param token - 加载代次，用于丢弃切换视频后的旧响应
+ * @param artistId - 当前视频的歌手 id，缺失时走通用相关接口
+ */
 const loadRelated = async (token: number, artistId?: string): Promise<void> => {
   try {
     const items = await getRelatedVideos(kind.value, videoId.value, artistId);
@@ -326,18 +468,25 @@ const loadRelated = async (token: number, artistId?: string): Promise<void> => {
  */
 const loadVideo = async (): Promise<void> => {
   const token = ++loadToken;
+  /** 切视频或切账号时推进播放源代次，使上一个视频的在途播放源请求失效 */
+  sourceToken++;
   loading.value = true;
   error.value = "";
   sourceError.value = false;
   sourceRetrying.value = false;
+  sourcesLoading.value = false;
+  videoPlaying.value = false;
   detail.value = null;
   sources.value = [];
   related.value = [];
   descExpanded.value = false;
+  attemptedQualities.clear();
+  currentQuality = null;
   resetComments();
   /** 视频元素随后会重建，旧实例绑定在已移除的元素上，必须销毁 */
-  videoPlayer.value?.destroy();
+  const player = videoPlayer.value;
   videoPlayer.value = null;
+  player?.destroy();
   if (!videoId.value) {
     loading.value = false;
     error.value = t("video.notFound");
@@ -347,41 +496,55 @@ const loadVideo = async (): Promise<void> => {
     const data = await getVideoDetail(kind.value, videoId.value);
     if (token !== loadToken) return;
     detail.value = data;
-    const list = await getVideoSources(kind.value, videoId.value, detailQualities(data));
-    if (token !== loadToken) return;
-    sources.value = list;
-    sourceError.value = !list.length;
     loading.value = false;
-    /** 视频元素在 loading 结束后才进入 DOM，需等渲染刷新再初始化（内部应用播放源） */
+    /** 视频元素在 loading 结束后才进入 DOM，需等渲染刷新再初始化 */
     void nextTick(initPlayer);
     void loadRelated(token, data.artists[0]?.id);
     void Promise.all((["hot", "new"] as CommentTabKey[]).map((key) => loadComments(key, 1)));
+    /** 播放地址逐档请求较慢，独立加载，避免阻塞详情、评论与相关推荐 */
+    void loadSources(data);
   } catch (err) {
     if (token !== loadToken) return;
     loading.value = false;
+    sourcesLoading.value = false;
     error.value = err instanceof Error && err.message ? err.message : t("video.loadFailed");
   }
 };
 
 watch([videoId, kind], loadVideo, { immediate: true });
 
-onBeforeUnmount(() => {
-  loadToken++;
-  videoPlayer.value?.destroy();
-  videoPlayer.value = null;
+/** 切换账号后重新加载详情，避免沿用上一个账号的点赞 / 收藏状态 */
+watch(accountId, () => {
+  void loadVideo();
 });
 
-/** 点赞 */
-const likeBusy = ref(false);
+onBeforeUnmount(() => {
+  loadToken++;
+  sourceToken++;
+  videoPlaying.value = false;
+  const player = videoPlayer.value;
+  videoPlayer.value = null;
+  player?.destroy();
+});
+
+/** 当前视频的操作键，按视频区分进行中的点赞/收藏 */
+const actionKey = computed(() => `${kind.value}:${videoId.value}`);
+const likeBusyKeys = reactive(new Set<string>());
+const subBusyKeys = reactive(new Set<string>());
+const likeBusy = computed(() => likeBusyKeys.has(actionKey.value));
+const subBusy = computed(() => subBusyKeys.has(actionKey.value));
 
 const toggleLike = async (): Promise<void> => {
   const current = detail.value;
-  if (!current || likeBusy.value) return;
-  likeBusy.value = true;
+  const key = actionKey.value;
+  if (!current || likeBusyKeys.has(key)) return;
+  likeBusyKeys.add(key);
   const token = loadToken;
   const next = !current.liked;
   try {
-    await setVideoLiked(kind.value, videoId.value, next);
+    const applied = await user.toggleVideoLike(kind.value, videoId.value, next);
+    /** 请求期间账号已切换时，不能把旧账号的结果写回当前页面 */
+    if (!applied) return;
     /** 切换视频后丢弃过期结果；只更新点赞字段，避免覆盖并发的收藏结果 */
     const latest = detail.value;
     if (token !== loadToken || !latest) return;
@@ -394,7 +557,7 @@ const toggleLike = async (): Promise<void> => {
     if (token !== loadToken) return;
     toast.error(err instanceof Error && err.message ? err.message : t("video.actionFailed"));
   } finally {
-    likeBusy.value = false;
+    likeBusyKeys.delete(key);
   }
 };
 
@@ -405,18 +568,23 @@ const subscribed = computed(
     (kind.value === "mv" && user.mvs.some((item) => item.id === videoId.value)),
 );
 
-/** 收藏 */
-const subBusy = ref(false);
-
 const toggleSubscribe = async (): Promise<void> => {
   const current = detail.value;
-  if (!current || subBusy.value) return;
-  subBusy.value = true;
+  const key = actionKey.value;
+  if (!current || subBusyKeys.has(key)) return;
+  subBusyKeys.add(key);
   const token = loadToken;
   const next = !subscribed.value;
   try {
-    if (kind.value === "mv") await user.toggleMvSubscribe(videoId.value, next);
-    else await setVideoSubscribed(kind.value, videoId.value, next);
+    if (kind.value === "mv") {
+      const applied = await user.toggleMvSubscribe(videoId.value, next);
+      /** 账号切换后排队中的收藏会被跳过，此时不能更新界面状态 */
+      if (!applied) return;
+    } else {
+      const applied = await user.toggleVideoSubscribe(videoId.value, next);
+      /** 请求期间账号已切换时，不能把旧账号的结果写回当前页面 */
+      if (!applied) return;
+    }
     /** 切换视频后丢弃过期结果；只更新收藏字段，避免覆盖并发的点赞结果 */
     const latest = detail.value;
     if (token !== loadToken || !latest) return;
@@ -429,7 +597,7 @@ const toggleSubscribe = async (): Promise<void> => {
     if (token !== loadToken) return;
     toast.error(err instanceof Error && err.message ? err.message : t("video.actionFailed"));
   } finally {
-    subBusy.value = false;
+    subBusyKeys.delete(key);
   }
 };
 
@@ -446,7 +614,10 @@ const openArtist = (): void => {
   router.push(`/artist/netease/${encodeURIComponent(artist.value.id)}`);
 };
 
-/** 打开相关视频 */
+/**
+ * 打开相关视频
+ * @param item - 推荐列表条目；接口未给出类型时按 MV 处理
+ */
 const openRelated = (item: CoverItem): void => {
   navigateToVideo(item.id, item.videoKind ?? "mv");
 };
@@ -496,8 +667,17 @@ const openRelated = (item: CoverItem): void => {
           </div>
         </header>
         <!-- 播放器 -->
-        <div class="video-player relative aspect-video w-full overflow-hidden rounded-2xl bg-black">
+        <div
+          :key="playerKey"
+          class="video-player relative aspect-video w-full overflow-hidden rounded-2xl bg-black"
+        >
           <video ref="videoRef" playsinline class="size-full" />
+          <div
+            v-if="sourcesLoading"
+            class="pointer-events-none absolute inset-0 z-[5] flex items-center justify-center bg-black/40"
+          >
+            <SLoading class="text-3xl text-primary/80" />
+          </div>
           <div
             v-if="sourceError"
             ref="errorOverlayRef"
@@ -581,14 +761,16 @@ const openRelated = (item: CoverItem): void => {
         </div>
         <!-- 简介与标签（对齐旧版：详情就绪即显示，无简介给占位文案） -->
         <section class="flex flex-col gap-2">
-          <p
+          <button
             v-if="detailRef.description"
-            class="cursor-pointer whitespace-pre-line text-sm leading-relaxed text-on-surface-variant/70"
+            type="button"
+            class="block w-full cursor-pointer whitespace-pre-line border-none bg-transparent p-0 text-left text-sm leading-relaxed text-on-surface-variant/70"
             :class="descExpanded ? '' : 'line-clamp-3'"
+            :aria-expanded="descExpanded"
             @click="descExpanded = !descExpanded"
           >
             {{ detailRef.description }}
-          </p>
+          </button>
           <p v-else class="text-sm text-on-surface-variant/50">
             {{ t("video.noDescription") }}
           </p>
@@ -626,6 +808,22 @@ const openRelated = (item: CoverItem): void => {
               <template #icon><IconLucideRefreshCw /></template>
             </SButton>
           </div>
+          <!-- 评论加载失败（与无评论区分） -->
+          <div
+            v-if="comments[commentTab].error"
+            class="flex flex-col items-start gap-2 rounded-xl bg-red-500/5 px-4 py-3"
+          >
+            <div class="text-sm text-red-500/85">{{ comments[commentTab].error }}</div>
+            <SButton
+              size="small"
+              variant="secondary"
+              :disabled="comments[commentTab].loading"
+              @click="retryComments"
+            >
+              <template #icon><IconLucideRefreshCw /></template>
+              {{ t("common.retry") }}
+            </SButton>
+          </div>
           <!-- 评论列表 -->
           <div v-if="comments[commentTab].list.length > 0" class="flex flex-col gap-1.5">
             <MusicCommentCard
@@ -642,7 +840,10 @@ const openRelated = (item: CoverItem): void => {
             <SLoading class="size-6 text-primary/70" />
             {{ t("video.comments.loading") }}
           </div>
-          <div v-else class="flex flex-col items-center justify-center gap-1 rounded-xl py-10">
+          <div
+            v-else-if="!comments[commentTab].error"
+            class="flex flex-col items-center justify-center gap-1 rounded-xl py-10"
+          >
             <IconLucideMessageCircleOff class="size-10 opacity-25" />
             <div class="text-sm text-on-surface-variant/50">{{ t("video.comments.empty") }}</div>
           </div>

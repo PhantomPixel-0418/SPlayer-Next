@@ -233,12 +233,14 @@ const loadVideos = async (append = false): Promise<void> => {
   }
 };
 
-/** 当前 tab */
+/** 当前 tab；非 netease 音源没有视频 tab，路由直达时回退到歌曲 */
 const activeTab = computed<ArtistTab>(() => {
   const tab = route.query.tab;
-  return typeof tab === "string" && (ARTIST_TAB_KEYS as readonly string[]).includes(tab)
-    ? (tab as ArtistTab)
-    : "songs";
+  if (typeof tab !== "string" || !(ARTIST_TAB_KEYS as readonly string[]).includes(tab)) {
+    return "songs";
+  }
+  if (tab === "videos" && source !== "netease") return "songs";
+  return tab as ArtistTab;
 });
 
 const onTabSwitch = (key: string): void => {

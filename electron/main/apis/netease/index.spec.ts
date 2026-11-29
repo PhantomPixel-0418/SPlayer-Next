@@ -6,7 +6,9 @@ const api = vi.hoisted(() => ({
   record_recent_song: vi.fn(),
   user_record: vi.fn(),
   search: vi.fn(),
+  login_status: vi.fn(),
   login_refresh: vi.fn(),
+  mv_sub: vi.fn(),
   song_like: vi.fn(),
   artist_sub: vi.fn(),
   album_sub: vi.fn(),
@@ -36,7 +38,9 @@ vi.mock("./modules", () => ({
     record_recent_song: api.record_recent_song,
     user_record: api.user_record,
     search: api.search,
+    login_status: api.login_status,
     login_refresh: api.login_refresh,
+    mv_sub: api.mv_sub,
     song_like: api.song_like,
     artist_sub: api.artist_sub,
     album_sub: api.album_sub,
@@ -55,6 +59,7 @@ const response = (code: number, cookie: string[] = []) => ({
 
 describe("平台主进程缓存与会话", () => {
   beforeEach(() => {
+    clearNeteaseCookies();
     setNeteaseCookies({ MUSIC_U: "test-session" });
     api.saveSessionCookies.mockClear();
     api.clearSessionCookies.mockClear();
@@ -63,7 +68,9 @@ describe("平台主进程缓存与会话", () => {
     api.record_recent_song.mockReset();
     api.user_record.mockReset();
     api.search.mockReset().mockResolvedValue(response(200));
+    api.login_status.mockReset().mockResolvedValue(response(200));
     api.login_refresh.mockReset().mockResolvedValue(response(200));
+    api.mv_sub.mockReset().mockResolvedValue(response(200));
     for (const name of [
       "song_like",
       "artist_sub",
@@ -235,5 +242,141 @@ describe("平台主进程缓存与会话", () => {
     await callNetease("search", { keywords: "test" });
 
     expect(api.search).toHaveBeenCalledTimes(2);
+  });
+
+  it("账号身份未绑定时，写请求先确认账号再发送", async () => {
+    api.login_status.mockResolvedValue({
+      status: 200,
+      body: { code: 200, data: { code: 200, profile: { userId: 7 } } },
+      cookie: [],
+    });
+
+    const result = await callNetease("mv_sub", { mvid: "1", t: 1, _expectedUserId: 7 });
+    expect(result.body).toEqual({ code: 200, ids: [1] });
+    expect(api.login_status).toHaveBeenCalledTimes(1);
+    expect(api.mv_sub).toHaveBeenCalledTimes(1);
+    expect(api.mv_sub.mock.calls[0][0]).not.toHaveProperty("_expectedUserId");
+  });
+
+  it("账号身份确认失败时，写请求不会发送", async () => {
+    api.login_status.mockRejectedValue(new Error("network down"));
+
+    const result = await callNetease("mv_sub", { mvid: "1", t: 1, _expectedUserId: 7 });
+    expect(result.status).toBe(409);
+    expect(api.mv_sub).not.toHaveBeenCalled();
+  });
+
+  it("显式 cookie 的登录状态查询不会改写默认会话身份", async () => {
+    api.login_status
+      .mockResolvedValueOnce({
+        status: 200,
+        body: { code: 200, data: { code: 200, profile: { userId: 7 } } },
+        cookie: [],
+      })
+      .mockResolvedValueOnce({
+        status: 200,
+        body: { code: 200, data: { code: 200, profile: { userId: 8 } } },
+        cookie: [],
+      });
+
+    await callNetease("login_status", { timestamp: 1, cookie: "MUSIC_U=other-session" });
+    const rejected = await callNetease("mv_sub", { mvid: "1", t: 1, _expectedUserId: 7 });
+    expect(rejected.status).toBe(409);
+    expect(api.mv_sub).not.toHaveBeenCalled();
+    expect(api.login_status).toHaveBeenCalledTimes(2);
+  });
+
+  it("登录状态临时失败不会清除已绑定账号", async () => {
+    api.login_status.mockResolvedValueOnce({
+      status: 200,
+      body: { code: 200, data: { code: 200, profile: { userId: 7 } } },
+      cookie: [],
+    });
+    await callNetease("login_status", { timestamp: 1 });
+
+    api.login_status.mockResolvedValueOnce({
+      status: 200,
+      body: { code: 502, msg: "服务暂时不可用" },
+      cookie: [],
+    });
+    await callNetease("login_status", { timestamp: 2 });
+
+    const accepted = await callNetease("mv_sub", { mvid: "1", t: 1, _expectedUserId: 7 });
+    expect(accepted.body).toEqual({ code: 200, ids: [1] });
+    expect(api.mv_sub).toHaveBeenCalledTimes(1);
+  });
+
+  it("续期替换凭据后重新确认同一账号", async () => {
+    api.login_status.mockResolvedValue({
+      status: 200,
+      body: { code: 200, data: { code: 200, profile: { userId: 7 } } },
+      cookie: [],
+    });
+    api.login_refresh.mockResolvedValue(response(200, ["MUSIC_U=renewed-session; Path=/"]));
+    await callNetease("login_status", { timestamp: 1 });
+
+    await callNetease("login_refresh", { timestamp: 2 });
+    expect(api.login_status).toHaveBeenCalledTimes(2);
+
+    const accepted = await callNetease("mv_sub", { mvid: "1", t: 1, _expectedUserId: 7 });
+    expect(accepted.body).toEqual({ code: 200, ids: [1] });
+    expect(api.mv_sub).toHaveBeenCalledTimes(1);
+  });
+
+  it("会话替换后旧账号的写请求会被拒绝", async () => {
+    api.login_status.mockResolvedValue({
+      status: 200,
+      body: { code: 200, data: { code: 200, profile: { userId: 7 } } },
+      cookie: [],
+    });
+    await callNetease("login_status", { timestamp: 1 });
+
+    setNeteaseCookies({ MUSIC_U: "replacement-session" });
+    api.login_status.mockResolvedValue({
+      status: 200,
+      body: { code: 200, data: { code: 200, profile: { userId: 8 } } },
+      cookie: [],
+    });
+    const rejected = await callNetease("mv_sub", { mvid: "1", t: 1, _expectedUserId: 7 });
+    expect(rejected.status).toBe(409);
+    expect(api.mv_sub).not.toHaveBeenCalled();
+
+    const accepted = await callNetease("mv_sub", { mvid: "1", t: 1, _expectedUserId: 8 });
+    expect(accepted.body).toEqual({ code: 200, ids: [1] });
+    expect(api.mv_sub).toHaveBeenCalledTimes(1);
+  });
+
+  it("旧会话确认未完成时，新会话的写请求会重新确认当前账号", async () => {
+    let finishOld!: (value: unknown) => void;
+    let statusCount = 0;
+    api.login_status.mockImplementation(async () => {
+      statusCount++;
+      if (statusCount === 1) {
+        return new Promise((resolve) => {
+          finishOld = resolve;
+        });
+      }
+      return {
+        status: 200,
+        body: { code: 200, data: { code: 200, profile: { userId: 8 } } },
+        cookie: [],
+      };
+    });
+
+    const oldWrite = callNetease("mv_sub", { mvid: "1", t: 1, _expectedUserId: 7 });
+    await vi.waitFor(() => expect(api.login_status).toHaveBeenCalledTimes(1));
+
+    setNeteaseCookies({ MUSIC_U: "replacement-session" });
+    const newWrite = callNetease("mv_sub", { mvid: "2", t: 1, _expectedUserId: 8 });
+    await vi.waitFor(() => expect(api.login_status).toHaveBeenCalledTimes(2));
+    expect((await newWrite).body).toEqual({ code: 200, ids: [1] });
+
+    finishOld({
+      status: 200,
+      body: { code: 200, data: { code: 200, profile: { userId: 7 } } },
+      cookie: [],
+    });
+    expect((await oldWrite).status).toBe(409);
+    expect(api.mv_sub).toHaveBeenCalledTimes(1);
   });
 });

@@ -125,8 +125,12 @@ export const getVideoDetail = async (kind: VideoKind, id: string): Promise<Video
     kind === "mv" ? netease.mv_detail({ mvid: id }) : netease.video_detail({ id });
   const infoPromise =
     kind === "mv" ? netease.mv_detail_info({ mvid: id }) : netease.video_detail_info({ vid: id });
-  const [detailBody, infoBody] = await Promise.all([detailPromise, infoPromise]);
+  /** 互动数据是可选信息，查询失败不应让已经拿到的详情整页报错 */
+  const [detailResult, infoResult] = await Promise.allSettled([detailPromise, infoPromise]);
+  if (detailResult.status === "rejected") throw detailResult.reason;
+  const detailBody = detailResult.value;
   ensureOk(detailBody);
+  const infoBody = infoResult.status === "fulfilled" ? infoResult.value : null;
   /** subed 返回在响应顶层，合并进 data */
   const raw = {
     ...(detailBody?.data ?? {}),
@@ -245,7 +249,7 @@ export const getRelatedVideos = async (
     }
     const body = await netease.related_allvideo({ id });
     const list = (body?.data ?? []) as (RawVideo & { type?: number })[];
-    /** type=0 为 MV、type=1 为普通视频，不能沿用当前页面的类型 */
+    /** 接口仅定义 type=0（MV）和 type=1（普通视频），缺省按 MV 处理 */
     return list
       .map((raw) => toVideoItem(raw, raw.type === 1 ? "video" : "mv"))
       .filter((item) => item.id !== id);
@@ -309,7 +313,8 @@ interface SubscribedMvPage extends SearchResult<VideoItem> {
 const fetchSubscribedMvPage = async (offset: number, limit: number): Promise<SubscribedMvPage> => {
   const body = await netease.mv_sublist({ offset, limit });
   const rawList = (body?.data ?? []) as (RawVideo & { type?: number })[];
-  const items = rawList.filter((raw) => raw.type !== 1).map((raw) => toVideoItem(raw, "mv"));
+  /** type=1 为普通视频；接口缺省 type 时按 MV 处理 */
+  const items = rawList.filter((raw) => (raw.type ?? 0) === 0).map((raw) => toVideoItem(raw, "mv"));
   return {
     items,
     total: Number(body?.count ?? offset + rawList.length),
@@ -360,16 +365,18 @@ export const searchVideos = async (
  * @param kind - 视频类型
  * @param id - 视频 id
  * @param subscribed - 目标收藏状态
+ * @param expectedUserId - 发起操作时的账号 id，供主进程拒绝会话替换后的旧请求
  */
 export const setVideoSubscribed = async (
   kind: VideoKind,
   id: string,
   subscribed: boolean,
+  expectedUserId?: number,
 ): Promise<void> => {
   const body =
     kind === "mv"
-      ? await netease.mv_sub({ mvid: id, t: subscribed ? 1 : 0 })
-      : await netease.video_sub({ id, t: subscribed ? 1 : 0 });
+      ? await netease.mv_sub({ mvid: id, t: subscribed ? 1 : 0, _expectedUserId: expectedUserId })
+      : await netease.video_sub({ id, t: subscribed ? 1 : 0, _expectedUserId: expectedUserId });
   ensureOk(body);
 };
 
@@ -378,24 +385,42 @@ export const setVideoSubscribed = async (
  * @param kind - 视频类型
  * @param id - 视频 id
  * @param liked - 目标点赞状态
+ * @param expectedUserId - 发起操作时的账号 id，供主进程拒绝会话替换后的旧请求
  */
-export const setVideoLiked = async (kind: VideoKind, id: string, liked: boolean): Promise<void> => {
+export const setVideoLiked = async (
+  kind: VideoKind,
+  id: string,
+  liked: boolean,
+  expectedUserId?: number,
+): Promise<void> => {
   const threadId = kind === "mv" ? `R_MV_5_${id}` : `R_VI_62_${id}`;
-  const body = await netease.resource_like({ threadId, t: liked ? 1 : 0 });
+  const body = await netease.resource_like({
+    threadId,
+    t: liked ? 1 : 0,
+    _expectedUserId: expectedUserId,
+  });
   ensureOk(body);
 };
 
 /** 原始评论 → 应用层评论 */
-const toComment = (raw: any): MusicCommentItem => ({
-  id: String(raw.commentId ?? raw.id ?? ""),
-  userId: raw.user?.userId != null ? String(raw.user.userId) : undefined,
-  userName: raw.user?.nickname ?? "",
-  avatar: withPicSize(raw.user?.avatarUrl),
-  text: raw.content ?? "",
-  time: raw.time,
-  location: raw.ipLocation?.location ?? raw.location,
-  likedCount: raw.likedCount,
-});
+const toComment = (raw: any): MusicCommentItem => {
+  const reply = ((raw.beReplied ?? []) as any[])
+    .map((item) => toComment(item))
+    .filter((item) => item.id && item.text);
+  const item: MusicCommentItem = {
+    id: String(raw.commentId ?? raw.beRepliedCommentId ?? raw.id ?? ""),
+    userId: raw.user?.userId != null ? String(raw.user.userId) : undefined,
+    userName: raw.user?.nickname ?? "",
+    avatar: withPicSize(raw.user?.avatarUrl),
+    text: raw.content ?? "",
+    time: raw.time,
+    location: raw.ipLocation?.location ?? raw.location,
+    likedCount: raw.likedCount,
+  };
+  if (typeof raw.replyCount === "number") item.replyTotal = raw.replyCount;
+  if (reply.length) item.reply = reply;
+  return item;
+};
 
 /**
  * 视频评论
@@ -405,6 +430,7 @@ const toComment = (raw: any): MusicCommentItem => ({
  * @param limit - 数量
  * @param hot - 是否加载热门评论
  * @param refresh - 是否绕过响应缓存
+ * @param before - 时间游标，offset 超过接口上限后使用
  * @returns 评论分页
  */
 export const getVideoComments = async (
@@ -414,6 +440,7 @@ export const getVideoComments = async (
   limit: number,
   hot: boolean,
   refresh = false,
+  before = 0,
 ): Promise<VideoCommentPage> => {
   /** 显式刷新需要跳过公共请求层的短时缓存，普通翻页继续复用缓存 */
   const cache = refresh ? { _noCache: true } : {};
@@ -427,8 +454,8 @@ export const getVideoComments = async (
         ...cache,
       })
     : kind === "mv"
-      ? await netease.comment_mv({ id, offset, limit, ...cache })
-      : await netease.comment_video({ id, offset, limit, ...cache });
+      ? await netease.comment_mv({ id, offset, limit, before, ...cache })
+      : await netease.comment_video({ id, offset, limit, before, ...cache });
   const rawList = (hot ? body?.hotComments : body?.comments) ?? [];
   const list = rawList.map(toComment);
   const total = Number(body?.total ?? 0);

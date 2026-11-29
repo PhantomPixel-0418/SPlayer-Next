@@ -33,6 +33,8 @@ const submit = async (): Promise<void> => {
   }
   loading.value = true;
   try {
+    /** cookie 即将替换，先让排队中的账号操作失效，避免带新会话执行旧账号操作 */
+    user.markSessionReplaced();
     const res = await window.api.apis.setCookie("netease", value);
     if (!res.ok) {
       toast.error(t("login.cookieInvalid"));
