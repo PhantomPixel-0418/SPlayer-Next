@@ -6,7 +6,15 @@ import {
   saveSessionCookies,
 } from "@main/database/sessions";
 import { store } from "@main/store";
-import { buildCacheKey, cacheClear, cacheGet, cacheSet } from "./core/cache";
+import {
+  buildCacheKey,
+  cacheBeginRefresh,
+  cacheClear,
+  cacheDelete,
+  cacheGet,
+  cacheGetRevision,
+  cacheSetIfCurrent,
+} from "./core/cache";
 import { cookieToJson } from "./core/cookie";
 import { getAnonymousToken, getDeviceId, setAnonymousToken, setDeviceId } from "./core/device";
 import { createRequest } from "./core/request";
@@ -85,6 +93,16 @@ const NON_CACHEABLE: ReadonlySet<string> = new Set([
   "personal_fm",
   "fm_trash",
   "recommend_songs",
+  "mv_detail",
+  "mv_url",
+  "mv_detail_info",
+  "mv_sub",
+  "mv_sublist",
+  "video_detail",
+  "video_url",
+  "video_detail_info",
+  "video_sub",
+  "resource_like",
 ]);
 
 /** 无需初始化平台匿名登录态的公开接口 */
@@ -213,13 +231,16 @@ export const ensureNeteaseAnonymousSession = async (): Promise<void> => {
 /**
  * 调用注册模块或原始业务路径，复用宿主会话与加密层
  * @param name - 接口模块名或 /api/ 业务路径
- * @param params - 业务参数，登录状态由宿主注入
+ * @param params - 业务参数，登录状态由宿主注入；`_noCache: true` 表示跳过缓存读取
  * @returns 原始响应状态与业务正文
  */
 export const callNetease = async (
   name: string,
   params: Record<string, unknown> = {},
 ): Promise<{ status: number; body: any }> => {
+  /** 显式刷新仍然写入最新结果，只跳过读取，避免旧缓存继续被普通请求命中 */
+  const { _noCache, ...callParams } = params;
+  const bypassCache = _noCache === true;
   // 原始业务路径复用同一登录态与加密层，不接受完整 URL 或路径跳转
   const rawPath = /^\/api\/[a-zA-Z0-9_/-]+$/.test(name);
   const fn = Object.hasOwn(modules, name)
@@ -250,24 +271,32 @@ export const callNetease = async (
     name.startsWith("captcha") ||
     name === "logout" ||
     name === "register_anonimous";
-  if (!isSessionEndpoint && !SESSIONLESS.has(name) && params.cookie === undefined) {
+  if (!isSessionEndpoint && !SESSIONLESS.has(name) && callParams.cookie === undefined) {
     await ensureNeteaseAnonymousSession();
   }
   const session = loadSession();
 
   const cacheable = !rawPath && !NON_CACHEABLE.has(name);
-  const cacheKey = cacheable ? buildCacheKey(name, params) : "";
+  const cacheKey = cacheable ? buildCacheKey(name, callParams) : "";
+  /** 记录请求开始时的全局刷新代次：任一刷新开始后，更早的在途响应不得回写缓存 */
+  let cacheRevision = 0;
   if (cacheable) {
-    const hit = cacheGet(cacheKey);
-    if (hit) return hit;
+    cacheRevision = bypassCache ? cacheBeginRefresh() : cacheGetRevision();
+    if (bypassCache) {
+      /** 刷新结果可能被后续刷新丢弃，先删旧值避免其继续命中 */
+      cacheDelete(cacheKey);
+    } else {
+      const hit = cacheGet(cacheKey);
+      if (hit) return hit;
+    }
   }
 
   const query: Query = {
-    ...params,
+    ...callParams,
     cookie:
-      typeof params.cookie === "string"
-        ? cookieToJson(params.cookie)
-        : (params.cookie as Record<string, string> | undefined) || { ...session },
+      typeof callParams.cookie === "string"
+        ? cookieToJson(callParams.cookie)
+        : (callParams.cookie as Record<string, string> | undefined) || { ...session },
   };
 
   if (store.get("system.neteaseRealIp") && query.realIP === undefined) {
@@ -297,7 +326,7 @@ export const callNetease = async (
 
   const value = { status: res.status, body: res.body };
   if (cacheable && res.status === 200 && Number((res.body as { code?: unknown }).code) === 200) {
-    cacheSet(cacheKey, value);
+    cacheSetIfCurrent(cacheKey, value, cacheRevision);
   }
 
   return value;

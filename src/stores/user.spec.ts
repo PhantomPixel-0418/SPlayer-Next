@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { neteaseCall } from "@/apis/netease";
+import type { VideoItem } from "@/types/video";
 
 const cache = vi.hoisted(() => ({
   getItem: vi.fn<(key: string) => Promise<unknown>>(async () => null),
@@ -401,5 +402,231 @@ describe("平台用户会话与喜欢列表", () => {
     expect(store.isLiked("3")).toBe(false);
     expect(call.mock.calls.filter(([, name]) => name === "song_like")).toHaveLength(1);
     expect(call.mock.calls.some(([, name]) => name === "playlist_tracks")).toBe(false);
+  });
+
+  it("后续收藏失败不会夺走前序取消收藏的本地回退路径", async () => {
+    const store = loggedInStore();
+    const mv: VideoItem = {
+      id: "m1",
+      kind: "mv",
+      title: "MV",
+      playCount: 0,
+      duration: 1000,
+      artists: [],
+    };
+    store.mvs = [mv];
+    let releaseSync!: () => void;
+    const syncGate = new Promise<void>((resolve) => {
+      releaseSync = resolve;
+    });
+    let markSyncStarted!: () => void;
+    const syncStarted = new Promise<void>((resolve) => {
+      markSyncStarted = resolve;
+    });
+    call.mockImplementation(async (_platform, name, params) => {
+      if (name === "mv_sub") {
+        return params?.t === 1
+          ? { ok: true, status: 200, body: { code: 500 } }
+          : { ok: true, status: 200, body: { code: 200 } };
+      }
+      if (name === "mv_sublist") {
+        markSyncStarted();
+        await syncGate;
+        return { ok: false, status: 500, body: { code: 500 }, error: "请求失败" };
+      }
+      return { ok: true, status: 200, body: bodies[name] };
+    });
+
+    const pendingA = store.toggleMvSubscribe("m1", false);
+    await syncStarted;
+    await expect(store.toggleMvSubscribe("m1", true)).rejects.toThrow();
+    releaseSync();
+    await pendingA;
+
+    expect(store.mvs.some((item) => item.id === "m1")).toBe(false);
+  });
+
+  it("较新列表已提交时不再应用旧取消回退", async () => {
+    const store = loggedInStore();
+    const makeMv = (id: string): VideoItem => ({
+      id,
+      kind: "mv",
+      title: id,
+      playCount: 0,
+      duration: 1000,
+      artists: [],
+    });
+    store.mvs = [makeMv("m1"), makeMv("m2")];
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    let markAStarted!: () => void;
+    const aStarted = new Promise<void>((resolve) => {
+      markAStarted = resolve;
+    });
+    let sublistCalls = 0;
+    call.mockImplementation(async (_platform, name) => {
+      if (name === "mv_sub") return { ok: true, status: 200, body: { code: 200 } };
+      if (name === "mv_sublist") {
+        sublistCalls += 1;
+        if (sublistCalls === 1) {
+          markAStarted();
+          await gateA;
+          return {
+            ok: true,
+            status: 200,
+            body: {
+              code: 200,
+              data: [{ id: "m2", name: "m2", duration: 1000 }],
+              count: 1,
+              hasMore: false,
+            },
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            code: 200,
+            data: [{ id: "m1", name: "m1", duration: 1000 }],
+            count: 1,
+            hasMore: false,
+          },
+        };
+      }
+      return { ok: true, status: 200, body: bodies[name] };
+    });
+
+    const pendingA = store.toggleMvSubscribe("m1", false);
+    await aStarted;
+    await store.toggleMvSubscribe("m2", false);
+    expect(store.mvs.map((item) => item.id)).toEqual(["m1"]);
+
+    releaseA();
+    await pendingA;
+
+    expect(store.mvs.map((item) => item.id)).toEqual(["m1"]);
+  });
+
+  it("较新列表已提交时旧刷新失败不再回退", async () => {
+    const store = loggedInStore();
+    const makeMv = (id: string): VideoItem => ({
+      id,
+      kind: "mv",
+      title: id,
+      playCount: 0,
+      duration: 1000,
+      artists: [],
+    });
+    store.mvs = [makeMv("m1"), makeMv("m2")];
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    let markAStarted!: () => void;
+    const aStarted = new Promise<void>((resolve) => {
+      markAStarted = resolve;
+    });
+    let sublistCalls = 0;
+    call.mockImplementation(async (_platform, name) => {
+      if (name === "mv_sub") return { ok: true, status: 200, body: { code: 200 } };
+      if (name === "mv_sublist") {
+        sublistCalls += 1;
+        if (sublistCalls === 1) {
+          markAStarted();
+          await gateA;
+          return { ok: false, status: 500, body: { code: 500 }, error: "请求失败" };
+        }
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            code: 200,
+            data: [{ id: "m1", name: "m1", duration: 1000 }],
+            count: 1,
+            hasMore: false,
+          },
+        };
+      }
+      return { ok: true, status: 200, body: bodies[name] };
+    });
+
+    const pendingA = store.toggleMvSubscribe("m1", false);
+    await aStarted;
+    await store.toggleMvSubscribe("m2", false);
+    expect(store.mvs.map((item) => item.id)).toEqual(["m1"]);
+
+    releaseA();
+    await pendingA;
+
+    expect(store.mvs.map((item) => item.id)).toEqual(["m1"]);
+  });
+
+  it("全量刷新提交的列表不会被旧取消回退删除", async () => {
+    const store = loggedInStore();
+    const makeMv = (id: string): VideoItem => ({
+      id,
+      kind: "mv",
+      title: id,
+      playCount: 0,
+      duration: 1000,
+      artists: [],
+    });
+    store.mvs = [makeMv("m1"), makeMv("m2")];
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    let markAStarted!: () => void;
+    const aStarted = new Promise<void>((resolve) => {
+      markAStarted = resolve;
+    });
+    let sublistCalls = 0;
+    call.mockImplementation(async (_platform, name) => {
+      if (name === "mv_sub") return { ok: true, status: 200, body: { code: 200 } };
+      if (name === "mv_sublist") {
+        sublistCalls += 1;
+        if (sublistCalls === 1) {
+          markAStarted();
+          await gateA;
+          return {
+            ok: true,
+            status: 200,
+            body: {
+              code: 200,
+              data: [{ id: "m2", name: "m2", duration: 1000 }],
+              count: 1,
+              hasMore: false,
+            },
+          };
+        }
+        if (sublistCalls === 2) {
+          return { ok: false, status: 500, body: { code: 500 }, error: "请求失败" };
+        }
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            code: 200,
+            data: [{ id: "m1", name: "m1", duration: 1000 }],
+            count: 1,
+            hasMore: false,
+          },
+        };
+      }
+      return { ok: true, status: 200, body: bodies[name] };
+    });
+
+    const pendingA = store.toggleMvSubscribe("m1", false);
+    await aStarted;
+    await store.toggleMvSubscribe("m2", false);
+    await store.loadContent(1);
+    await vi.waitFor(() => expect(store.mvs.map((item) => item.id)).toEqual(["m1"]));
+
+    releaseA();
+    await pendingA;
+
+    expect(store.mvs.map((item) => item.id)).toEqual(["m1"]);
   });
 });

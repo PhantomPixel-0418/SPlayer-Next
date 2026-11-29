@@ -30,6 +30,8 @@ import {
 import { subscribeAlbum } from "@/apis/album/netease";
 import { subscribeArtist } from "@/apis/artist/netease";
 import { fetchUserCloud, deleteCloudSongs } from "@/apis/cloud/netease";
+import { fetchAllSubscribedMvs, setVideoSubscribed } from "@/apis/video";
+import type { VideoItem } from "@/types/video";
 
 /** 登录 cookie 保活间隔 */
 const REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -93,6 +95,8 @@ export const useUserStore = defineStore(
     let accountVersion = 0;
     let contentHydrated = false;
     let likedSongIdsVersion = 0;
+    /** 收藏 MV 列表代次，避免全量拉取的旧快照覆盖收藏操作结果 */
+    let mvListVersion = 0;
     let likedPlaylistSongIds: string[] | null = null;
     let likedPlaylistSyncPromise: Promise<void> | null = null;
     let invalidationPromise: Promise<void> | null = null;
@@ -108,6 +112,8 @@ export const useUserStore = defineStore(
     const albums = shallowRef<Album[]>([]);
     /** 收藏歌手 */
     const artists = shallowRef<Artist[]>([]);
+    /** 收藏 MV */
+    const mvs = shallowRef<VideoItem[]>([]);
     /** 用户等级 */
     const level = ref<number | undefined>(undefined);
     /** 订阅计数 */
@@ -206,12 +212,14 @@ export const useUserStore = defineStore(
       contentRequestId++;
       contentHydrated = false;
       likedSongIdsVersion++;
+      mvListVersion++;
       likedPlaylistSongIds = null;
       likedPlaylistSyncPromise = null;
       playlists.value = [];
       likedSongIds.value = new Set();
       albums.value = [];
       artists.value = [];
+      mvs.value = [];
       level.value = undefined;
       subcount.value = EMPTY_SUBCOUNT;
       likedPlaylistAbort?.abort();
@@ -490,9 +498,23 @@ export const useUserStore = defineStore(
       if (!uid || profile.value?.userId !== uid) return;
       const requestId = ++contentRequestId;
       const likedVersion = likedSongIdsVersion;
+      const mvVersion = mvListVersion;
       /** 缓存即时上屏，不阻塞后续网络 */
       await hydrateContentFromCache(uid);
       if (requestId !== contentRequestId || profile.value?.userId !== uid) return;
+      /** MV 需全量分页，独立提交以免阻塞其他收藏内容上屏 */
+      void fetchAllSubscribedMvs()
+        .then((list) => {
+          if (
+            requestId !== contentRequestId ||
+            profile.value?.userId !== uid ||
+            mvVersion !== mvListVersion
+          ) {
+            return;
+          }
+          mvs.value = list;
+        })
+        .catch((reason) => console.warn("[user] content load failed:", reason));
       const settled = await Promise.allSettled([
         fetchAndApplyPlaylists(uid),
         fetchLikelist(uid),
@@ -713,6 +735,25 @@ export const useUserStore = defineStore(
       artists.value = await fetchUserArtists();
     };
 
+    /** 收藏 / 取消收藏 MV */
+    const toggleMvSubscribe = async (mvId: string, subscribe: boolean): Promise<void> => {
+      const version = accountVersion;
+      await setVideoSubscribed("mv", mvId, subscribe);
+      if (version !== accountVersion) return;
+      /** 使在途的全量拉取失效，避免旧快照覆盖本次结果 */
+      const listVersion = ++mvListVersion;
+      try {
+        const list = await fetchAllSubscribedMvs();
+        if (version === accountVersion && listVersion === mvListVersion) mvs.value = list;
+      } catch (err) {
+        /** 收藏已生效，列表同步失败不回滚，待下次内容同步恢复；取消收藏本地移除以便立即反馈 */
+        console.warn("[user] refresh subscribed mvs failed:", err);
+        if (!subscribe && version === accountVersion && listVersion === mvListVersion) {
+          mvs.value = mvs.value.filter((item) => item.id !== mvId);
+        }
+      }
+    };
+
     /** 同步用户内容 */
     const syncContent = (uid: number | undefined): void => {
       if (uid) void loadContent(uid);
@@ -794,6 +835,7 @@ export const useUserStore = defineStore(
       likedSongIds,
       albums,
       artists,
+      mvs,
       level,
       subcount,
       likedPlaylistId,
@@ -825,6 +867,7 @@ export const useUserStore = defineStore(
       togglePlaylistSubscribe,
       toggleAlbumSubscribe,
       toggleArtistSubscribe,
+      toggleMvSubscribe,
     };
   },
   {

@@ -141,6 +141,67 @@ describe("平台主进程缓存与会话", () => {
     expect(api.search).toHaveBeenCalledTimes(1);
   });
 
+  it("刷新开始后，更早的在途响应不会覆盖刷新结果", async () => {
+    let finish!: (value: ReturnType<typeof response>) => void;
+    api.search.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    api.search.mockResolvedValueOnce({ ...response(200), body: { code: 200, ids: [2] } });
+
+    const pending = callNetease("search", { keywords: "race" });
+    const refreshed = await callNetease("search", { keywords: "race", _noCache: true });
+    finish({ ...response(200), body: { code: 200, ids: [1] } });
+    await pending;
+
+    const cached = await callNetease("search", { keywords: "race" });
+    expect(refreshed.body).toEqual({ code: 200, ids: [2] });
+    expect(cached.body).toEqual({ code: 200, ids: [2] });
+    expect(api.search).toHaveBeenCalledTimes(2);
+  });
+
+  it("刷新任一缓存键都会使更早的在途响应失效", async () => {
+    let finish!: (value: ReturnType<typeof response>) => void;
+    api.search.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    api.search.mockResolvedValueOnce({ ...response(200), body: { code: 200, ids: [2] } });
+
+    const pending = callNetease("search", { keywords: "stale" });
+    await callNetease("search", { keywords: "other", _noCache: true });
+    finish({ ...response(200), body: { code: 200, ids: [1] } });
+    await pending;
+
+    api.search.mockResolvedValueOnce({ ...response(200), body: { code: 200, ids: [3] } });
+    const after = await callNetease("search", { keywords: "stale" });
+    expect(after.body).toEqual({ code: 200, ids: [3] });
+    expect(api.search).toHaveBeenCalledTimes(3);
+  });
+
+  it("刷新结果被后续刷新失效时，旧缓存不会继续命中", async () => {
+    await callNetease("search", { keywords: "expire" });
+    let finish!: (value: ReturnType<typeof response>) => void;
+    api.search.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    api.search.mockResolvedValueOnce({ ...response(200), body: { code: 200, ids: [2] } });
+
+    const pending = callNetease("search", { keywords: "expire", _noCache: true });
+    await callNetease("search", { keywords: "other", _noCache: true });
+    finish({ ...response(200), body: { code: 200, ids: [3] } });
+    await pending;
+
+    api.search.mockResolvedValueOnce({ ...response(200), body: { code: 200, ids: [4] } });
+    const after = await callNetease("search", { keywords: "expire" });
+    expect(after.body).toEqual({ code: 200, ids: [4] });
+    expect(api.search).toHaveBeenCalledTimes(4);
+  });
+
   it("登出后的旧续期响应不能恢复 MUSIC_U", async () => {
     let finish!: (value: ReturnType<typeof response>) => void;
     api.login_refresh.mockReturnValue(

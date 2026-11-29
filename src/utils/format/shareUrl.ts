@@ -1,5 +1,6 @@
 import type { Track, TrackSource } from "@shared/types/player";
 import type { Collection, CollectionType } from "@/types/collection";
+import type { VideoKind } from "@/types/video";
 
 /**
  * 取在线平台的歌曲分享链接
@@ -18,6 +19,15 @@ export const getTrackShareUrl = (track: Track | null | undefined): string | null
       return null;
   }
 };
+
+/**
+ * 获取网易云视频分享链接
+ * @param kind - 视频类型
+ * @param id - 视频 id
+ * @returns 分享链接
+ */
+export const getVideoShareUrl = (kind: VideoKind, id: string): string =>
+  `https://music.163.com/${kind === "mv" ? "mv" : "video"}/?id=${id}`;
 
 /**
  * 获取在线平台歌曲合集的分享地址

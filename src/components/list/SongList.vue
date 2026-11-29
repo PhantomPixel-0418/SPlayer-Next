@@ -15,7 +15,7 @@ import { useFloatingPlayerBar } from "@/composables/useFloatingPlayerBar";
 import { formatTime } from "@/utils/time";
 import { formatFileSize } from "@/utils/format";
 import { isLosslessQuality, getQualityLabel } from "@/utils/quality";
-import { navigateToAlbum, navigateToArtist } from "@/utils/navigate";
+import { navigateToAlbum, navigateToArtist, navigateToVideo } from "@/utils/navigate";
 import type { SVirtualListExposed } from "@/components/ui/SVirtualList.vue";
 import * as player from "@/core/player";
 
@@ -935,6 +935,14 @@ defineExpose({
                     >
                       EP
                     </STag>
+                    <button
+                      v-if="!settings.preset.hideMvTag && item.mv && item.mv !== '0'"
+                      type="button"
+                      class="shrink-0 inline-flex bg-transparent border-none p-0 cursor-pointer"
+                      @click.stop="navigateToVideo(item.mv)"
+                    >
+                      <STag type="warning" variant="outline" size="tiny">MV</STag>
+                    </button>
                     <span class="truncate">
                       <template v-for="(artist, i) in item.artists" :key="artist.id ?? i">
                         <span

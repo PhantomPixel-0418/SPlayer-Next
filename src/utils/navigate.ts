@@ -1,4 +1,5 @@
 import type { PlaybackOriginType, TrackSource } from "@shared/types/player";
+import type { VideoKind } from "@/types/video";
 import router from "@/router";
 
 /** 支持应用内详情页跳转的平台资源类型 */
@@ -122,6 +123,19 @@ export const navigateToArtist = (
     id: options.artistId,
     name: artistName,
   });
+
+/**
+ * 跳转到 MV / 视频播放页
+ * @param videoId - 视频 id
+ * @param kind - 视频类型
+ * @returns 是否发起跳转
+ */
+export const navigateToVideo = (videoId?: string, kind: VideoKind = "mv"): boolean => {
+  const id = videoId?.trim();
+  if (!id || id === "0") return false;
+  void router.push({ path: "/video", query: { id, type: kind } });
+  return true;
+};
 
 /**
  * 跳转到歌单页
