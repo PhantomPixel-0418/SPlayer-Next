@@ -15,6 +15,8 @@ const loading = ref(false);
 const cookieDialogOpen = ref(false);
 
 const finishLogin = async (): Promise<boolean> => {
+  /** 主进程已完成 cookie 替换，先让排队中的账号操作失效 */
+  user.markSessionReplaced();
   const ok = await user.fetchStatus();
   if (ok) {
     toast.success(t("login.success"));

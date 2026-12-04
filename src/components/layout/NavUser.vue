@@ -73,6 +73,8 @@ const handleLogout = async (): Promise<void> => {
     type: "warning",
   });
   if (!ok) return;
+  /** 登出不经过 markSessionReplaced，需在清除浏览端状态前让排队中的账号操作失效 */
+  user.markSessionReplaced();
   await user.logout();
   toast.success(t("login.logoutDone"));
 };

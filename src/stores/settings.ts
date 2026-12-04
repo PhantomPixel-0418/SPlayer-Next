@@ -185,6 +185,7 @@ export const useSettingsStore = defineStore(
       hideVipTag: false,
       hideQualityTag: false,
       hideExplicitTag: false,
+      hideMvTag: false,
       showSubtitle: true,
     });
 

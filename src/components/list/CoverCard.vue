@@ -3,12 +3,13 @@ import type { CoverItem } from "@/types/artist";
 import artistFallback from "@/assets/images/artist.jpg";
 import { captureCover } from "@/services/coverTransition";
 import { formatPlayCount } from "@/utils/format/playCount";
+import { formatTime } from "@/utils/time";
 
 export interface CoverCardProps {
   /** 卡片数据 */
   item: CoverItem;
-  /** 类型：default / artist */
-  type?: "default" | "artist";
+  /** 类型：default / artist / video */
+  type?: "default" | "artist" | "video";
   /** 封面圆角 class */
   rounded?: string;
   /** 封面占位图 */
@@ -36,7 +37,12 @@ const displayPlayCount = computed(() =>
   props.item.playCount != null ? formatPlayCount(props.item.playCount, locale.value) : "",
 );
 const coverRounded = computed(() => (props.type === "artist" ? "rounded-full" : props.rounded));
+const coverAspect = computed(() => (props.type === "video" ? "aspect-video" : "aspect-square"));
 const actualFallback = computed(() => (props.type === "artist" ? artistFallback : props.fallback));
+/** 视频时长 */
+const durationText = computed(() =>
+  props.type === "video" && props.item.duration ? formatTime(props.item.duration) : "",
+);
 </script>
 
 <template>
@@ -62,9 +68,23 @@ const actualFallback = computed(() => (props.type === "artist" ? artistFallback 
         :src="item.cover"
         :fallback="actualFallback"
         :alt="item.title"
-        class="cover-card-image w-full aspect-square transition-[transform,filter] duration-300 ease-out group-hover:scale-108 group-hover:brightness-80"
-        :class="coverRounded"
+        class="cover-card-image w-full transition-[transform,filter] duration-300 ease-out group-hover:scale-108 group-hover:brightness-80"
+        :class="[coverRounded, coverAspect]"
       />
+      <!-- 简介：悬停时从底部滑出 -->
+      <div
+        v-if="type === 'video' && item.description"
+        class="pointer-events-none absolute inset-x-0 bottom-0 z-10 line-clamp-3 translate-y-full bg-gradient-to-t from-black/80 via-black/55 to-transparent pb-2 pl-2.5 pr-16 pt-8 text-[11px] leading-snug text-white/90 transition-transform duration-300 group-hover:translate-y-0"
+      >
+        {{ item.description }}
+      </div>
+      <!-- 视频时长 -->
+      <div
+        v-if="type === 'video' && durationText"
+        class="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-center justify-end bg-gradient-to-t from-black/60 to-transparent px-2 pb-1.5 pt-6 text-sm font-semibold text-white"
+      >
+        <span>{{ durationText }}</span>
+      </div>
       <!-- 播放按钮 -->
       <div
         data-cover-action
@@ -72,7 +92,9 @@ const actualFallback = computed(() => (props.type === "artist" ? artistFallback 
         :class="
           type === 'artist'
             ? 'inset-0 m-auto'
-            : 'right-2 bottom-2 bg-white/50 translate-y-1.5 group-hover:translate-y-0'
+            : type === 'video'
+              ? 'inset-0 m-auto bg-white/50 scale-90 group-hover:scale-100'
+              : 'right-2 bottom-2 bg-white/50 translate-y-1.5 group-hover:translate-y-0'
         "
       >
         <IconLucidePlay v-if="type !== 'artist'" class="size-4.5 text-white" />
@@ -105,11 +127,11 @@ const actualFallback = computed(() => (props.type === "artist" ? artistFallback 
 [data-cover-shared] {
   transform: none !important;
   filter: none !important;
-  transition: none;
+  transition: none !important;
 }
 
-[data-cover-shared] + [data-cover-action] {
+[data-cover-shared] ~ [data-cover-action] {
   opacity: 0 !important;
-  transition: none;
+  transition: none !important;
 }
 </style>

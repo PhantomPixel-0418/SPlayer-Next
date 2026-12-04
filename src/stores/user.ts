@@ -30,9 +30,15 @@ import {
 import { subscribeAlbum } from "@/apis/album/netease";
 import { subscribeArtist } from "@/apis/artist/netease";
 import { fetchUserCloud, deleteCloudSongs, matchCloudSong } from "@/apis/cloud/netease";
+import { fetchAllSubscribedMvs, setVideoLiked, setVideoSubscribed } from "@/apis/video";
+import type { VideoItem, VideoKind } from "@/types/video";
 
 /** 登录 cookie 保活间隔 */
 const REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
+/** 红心校正失败后的最大重试次数 */
+const LIKED_RESYNC_MAX_RETRIES = 3;
+/** 红心校正重试的初始退避时间（毫秒） */
+const LIKED_RESYNC_RETRY_BASE_MS = 1000;
 
 /** 「我喜欢的音乐」歌单曲目 */
 const LIKED_PLAYLIST_CACHE_KEY = "liked-playlist";
@@ -91,13 +97,24 @@ export const useUserStore = defineStore(
     let statusRequestId = 0;
     let contentRequestId = 0;
     let accountVersion = 0;
+    /** 登录会话已被替换但内容尚未按新账号重建，此时在途红心请求需要远端校正 */
+    let sessionReplaced = false;
     let contentHydrated = false;
     let likedSongIdsVersion = 0;
+    /** 收藏 MV 列表代次，避免全量拉取的旧快照覆盖收藏操作结果 */
+    let mvListVersion = 0;
+    /** 同一 MV 的收藏请求串行执行，避免请求乱序导致本地列表与远端不一致 */
+    const mvSubscribeTasks = new Map<string, Promise<boolean>>();
     let likedPlaylistSongIds: string[] | null = null;
     let likedPlaylistSyncPromise: Promise<void> | null = null;
     let invalidationPromise: Promise<void> | null = null;
     /** 仅保留在途曲目的原始状态，用于失败回滚和排除缓存中的临时状态 */
     const pendingLikes = new Map<string, { wasLiked: boolean }>();
+    /** 会话替换后重新同步远端红心的单飞请求 */
+    let likedResyncPromise: Promise<void> | null = null;
+    /** 红心校正失败后的重试次数与定时器 */
+    let likedResyncRetryCount = 0;
+    let likedResyncRetryTimer: ReturnType<typeof setTimeout> | null = null;
     /** 是否已登录 */
     const isLoggedIn = computed(() => profile.value !== null);
     /** 全部歌单 */
@@ -108,6 +125,8 @@ export const useUserStore = defineStore(
     const albums = shallowRef<Album[]>([]);
     /** 收藏歌手 */
     const artists = shallowRef<Artist[]>([]);
+    /** 收藏 MV */
+    const mvs = shallowRef<VideoItem[]>([]);
     /** 用户等级 */
     const level = ref<number | undefined>(undefined);
     /** 订阅计数 */
@@ -183,12 +202,24 @@ export const useUserStore = defineStore(
       return true;
     };
 
+    /** 取消待执行的红心校正重试并重置次数 */
+    const clearLikedResyncRetry = (): void => {
+      if (likedResyncRetryTimer) {
+        clearTimeout(likedResyncRetryTimer);
+        likedResyncRetryTimer = null;
+      }
+      likedResyncRetryCount = 0;
+    };
+
     /**
      * 应用远端红心 id 列表，在途操作结束前保留本地临时状态
      * @param ids - 歌曲 id 列表
      */
     const applyLikedSongIds = (ids: Iterable<string>): void => {
       if (pendingLikes.size > 0) return;
+      /** 已应用远端权威列表，无需再等红心请求结束校正 */
+      sessionReplaced = false;
+      clearLikedResyncRetry();
       const next = [...ids];
       if (hasSameLikedSongIds(next)) return;
       likedSongIds.value = new Set(next);
@@ -202,16 +233,20 @@ export const useUserStore = defineStore(
     /** 清空所有用户内容 */
     const clearContent = (): void => {
       accountVersion++;
+      sessionReplaced = false;
+      clearLikedResyncRetry();
       pendingLikes.clear();
       contentRequestId++;
       contentHydrated = false;
       likedSongIdsVersion++;
+      mvListVersion++;
       likedPlaylistSongIds = null;
       likedPlaylistSyncPromise = null;
       playlists.value = [];
       likedSongIds.value = new Set();
       albums.value = [];
       artists.value = [];
+      mvs.value = [];
       level.value = undefined;
       subcount.value = EMPTY_SUBCOUNT;
       likedPlaylistAbort?.abort();
@@ -232,6 +267,20 @@ export const useUserStore = defineStore(
       lastRefreshAt.value = 0;
       lastRefreshAttemptAt = 0;
       clearContent();
+    };
+
+    /**
+     * 标记登录会话已被替换，使排队中的账号操作立即失效
+     * 保留当前界面数据，等 fetchStatus 返回后再按新账号刷新
+     */
+    const markSessionReplaced = (): void => {
+      accountVersion++;
+      sessionReplaced = true;
+      clearLikedResyncRetry();
+      statusRequestId++;
+      contentRequestId++;
+      likedSongIdsVersion++;
+      mvListVersion++;
     };
 
     /** 清除失效凭据并切换到游客会话 */
@@ -307,6 +356,60 @@ export const useUserStore = defineStore(
       } finally {
         if (likedPlaylistAbort === controller) likedPlaylistLoading.value = false;
       }
+    };
+
+    /**
+     * 会话替换后在途红心请求结束，重新读取远端列表校正本地状态
+     * @param uid - 当前登录账号 id
+     * @param version - 发起同步时的账号代次
+     */
+    const resyncLikedSongIds = (uid: number, version: number): void => {
+      if (likedResyncPromise) return;
+      const likedVersion = likedSongIdsVersion;
+      likedResyncPromise = (async () => {
+        /** 校正期间又有红心操作结束时，需要重新读取而不是丢弃后不管 */
+        let stale = false;
+        try {
+          const ids = await fetchLikelist(uid);
+          if (version !== accountVersion || profile.value?.userId !== uid) return;
+          if (likedVersion !== likedSongIdsVersion || pendingLikes.size > 0) {
+            stale = true;
+            return;
+          }
+          applyLikedSongIds(ids);
+          /** 已加载的喜欢歌单可能与校正后的 id 集合不一致，按现有路径重新拉取 */
+          const playlistId = likedPlaylistId.value;
+          if (playlistId && currentLikedPlaylistId === playlistId && !isLikedPlaylistFresh()) {
+            void refreshLikedPlaylist(playlistId);
+          }
+        } catch (err) {
+          console.warn("[user] resync liked songs failed:", err);
+          /** 拉取失败时保持待校正状态，按退避间隔重试；用尽后等下一次内容同步兜底 */
+          if (
+            version === accountVersion &&
+            sessionReplaced &&
+            pendingLikes.size === 0 &&
+            profile.value?.userId === uid &&
+            !likedResyncRetryTimer &&
+            likedResyncRetryCount < LIKED_RESYNC_MAX_RETRIES
+          ) {
+            const delay = LIKED_RESYNC_RETRY_BASE_MS * 2 ** likedResyncRetryCount;
+            likedResyncRetryCount++;
+            likedResyncRetryTimer = setTimeout(() => {
+              likedResyncRetryTimer = null;
+              if (!sessionReplaced || pendingLikes.size > 0 || !profile.value) return;
+              resyncLikedSongIds(profile.value.userId, accountVersion);
+            }, delay);
+          }
+        } finally {
+          likedResyncPromise = null;
+          /** 仍有待校正状态或本次结果因换号失效，且没有在途红心时重试 */
+          const needsResync = stale || version !== accountVersion;
+          if (needsResync && sessionReplaced && pendingLikes.size === 0 && profile.value) {
+            resyncLikedSongIds(profile.value.userId, accountVersion);
+          }
+        }
+      })();
     };
 
     /**
@@ -504,9 +607,24 @@ export const useUserStore = defineStore(
       if (!uid || profile.value?.userId !== uid) return;
       const requestId = ++contentRequestId;
       const likedVersion = likedSongIdsVersion;
+      /** 递增版本，使在途的收藏列表同步不能覆盖本次全量结果 */
+      const mvVersion = ++mvListVersion;
       /** 缓存即时上屏，不阻塞后续网络 */
       await hydrateContentFromCache(uid);
       if (requestId !== contentRequestId || profile.value?.userId !== uid) return;
+      /** MV 需全量分页，独立提交以免阻塞其他收藏内容上屏 */
+      void fetchAllSubscribedMvs()
+        .then((list) => {
+          if (
+            requestId !== contentRequestId ||
+            profile.value?.userId !== uid ||
+            mvVersion !== mvListVersion
+          ) {
+            return;
+          }
+          mvs.value = list;
+        })
+        .catch((reason) => console.warn("[user] content load failed:", reason));
       const settled = await Promise.allSettled([
         fetchAndApplyPlaylists(uid),
         fetchLikelist(uid),
@@ -564,8 +682,9 @@ export const useUserStore = defineStore(
           );
         }
       } catch (err) {
+        /** 仅当当前操作仍在进行中时才使旧列表快照失效；账号已切换时 clearContent 已清空在途操作，不应作废新账号的列表 */
+        if (pendingLikes.get(trackId) === operation) likedSongIdsVersion++;
         if (requestId === accountVersion) {
-          likedSongIdsVersion++;
           const rollback = new Set(likedSongIds.value);
           if (operation.wasLiked) rollback.add(trackId);
           else rollback.delete(trackId);
@@ -574,6 +693,10 @@ export const useUserStore = defineStore(
         throw err;
       } finally {
         if (pendingLikes.get(trackId) === operation) pendingLikes.delete(trackId);
+        /** 会话替换后旧请求不会再回滚界面，所有在途红心结束后用远端列表校正 */
+        if (sessionReplaced && pendingLikes.size === 0 && profile.value) {
+          resyncLikedSongIds(profile.value.userId, accountVersion);
+        }
       }
     };
 
@@ -727,6 +850,75 @@ export const useUserStore = defineStore(
       artists.value = await fetchUserArtists();
     };
 
+    /**
+     * 收藏 / 取消收藏 MV
+     * @returns 是否实际执行了收藏请求（账号切换后排队中的操作会被跳过）
+     */
+    const toggleMvSubscribe = (mvId: string, subscribe: boolean): Promise<boolean> => {
+      const version = accountVersion;
+      /** 入队时绑定账号，主进程据此拒绝会话被替换后才发出的旧请求 */
+      const expectedUserId = profile.value?.userId;
+      const previous = mvSubscribeTasks.get(mvId) ?? Promise.resolve();
+      const task = previous
+        /** 前序请求失败不影响后续操作，错误仍由各自的返回值抛出 */
+        .catch(() => {})
+        .then(async () => {
+          if (version !== accountVersion) return false;
+          if (!expectedUserId) throw new Error("请先登录音乐平台");
+          await setVideoSubscribed("mv", mvId, subscribe, expectedUserId);
+          if (version !== accountVersion) return false;
+          /** 使在途的全量拉取失效，避免旧快照覆盖本次结果 */
+          const listVersion = ++mvListVersion;
+          /** 取消成功立即本地移除，列表同步失败时不会残留 */
+          if (!subscribe) mvs.value = mvs.value.filter((item) => item.id !== mvId);
+          try {
+            const list = await fetchAllSubscribedMvs();
+            if (version === accountVersion && listVersion === mvListVersion) mvs.value = list;
+          } catch (err) {
+            /** 收藏已生效，列表同步失败不回滚，待下次内容同步恢复 */
+            console.warn("[user] refresh subscribed mvs failed:", err);
+          }
+          return version === accountVersion;
+        });
+      mvSubscribeTasks.set(mvId, task);
+      return task.finally(() => {
+        if (mvSubscribeTasks.get(mvId) === task) mvSubscribeTasks.delete(mvId);
+      });
+    };
+
+    /**
+     * 收藏 / 取消收藏普通视频
+     * @param videoId - 视频 id
+     * @param subscribe - 目标收藏状态
+     * @returns 请求完成时账号是否未切换
+     */
+    const toggleVideoSubscribe = async (videoId: string, subscribe: boolean): Promise<boolean> => {
+      const version = accountVersion;
+      const expectedUserId = profile.value?.userId;
+      if (!expectedUserId) throw new Error("请先登录音乐平台");
+      await setVideoSubscribed("video", videoId, subscribe, expectedUserId);
+      return version === accountVersion;
+    };
+
+    /**
+     * 点赞 / 取消点赞视频
+     * @param kind - 视频类型
+     * @param videoId - 视频 id
+     * @param liked - 目标点赞状态
+     * @returns 请求完成时账号是否未切换
+     */
+    const toggleVideoLike = async (
+      kind: VideoKind,
+      videoId: string,
+      liked: boolean,
+    ): Promise<boolean> => {
+      const version = accountVersion;
+      const expectedUserId = profile.value?.userId;
+      if (!expectedUserId) throw new Error("请先登录音乐平台");
+      await setVideoLiked(kind, videoId, liked, expectedUserId);
+      return version === accountVersion;
+    };
+
     /** 同步用户内容 */
     const syncContent = (uid: number | undefined): void => {
       if (uid) void loadContent(uid);
@@ -802,12 +994,14 @@ export const useUserStore = defineStore(
       isLoggedIn,
       fetchStatus,
       invalidateSession,
+      markSessionReplaced,
       logout,
 
       playlists,
       likedSongIds,
       albums,
       artists,
+      mvs,
       level,
       subcount,
       likedPlaylistId,
@@ -840,6 +1034,9 @@ export const useUserStore = defineStore(
       togglePlaylistSubscribe,
       toggleAlbumSubscribe,
       toggleArtistSubscribe,
+      toggleMvSubscribe,
+      toggleVideoSubscribe,
+      toggleVideoLike,
     };
   },
   {

@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { neteaseCall } from "@/apis/netease";
+import type { VideoItem } from "@/types/video";
 
 const cache = vi.hoisted(() => ({
   getItem: vi.fn<(key: string) => Promise<unknown>>(async () => null),
@@ -246,6 +247,279 @@ describe("平台用户会话与喜欢列表", () => {
     expect(cache.setItem.mock.calls.some(([key]) => key === "liked-song-ids")).toBe(false);
   });
 
+  it("会话替换后旧红心请求结束会释放保护并重新同步远端列表", async () => {
+    const store = loggedInStore();
+    let finish!: (value: unknown) => void;
+    call.mockImplementation(async (_platform, name) => {
+      if (name === "song_like") {
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      }
+      return { ok: true, status: 200, body: bodies[name] };
+    });
+
+    const pending = store.toggleLike("3");
+    store.markSessionReplaced();
+    expect(store.isLikePending("3")).toBe(true);
+
+    finish({ ok: false, status: 502, body: { code: 502 }, error: "请求失败" });
+    expect(await pending).toBe(false);
+    expect(store.isLikePending("3")).toBe(false);
+    await vi.waitFor(() =>
+      expect(call.mock.calls.some(([, name]) => name === "likelist")).toBe(true),
+    );
+    expect([...store.likedSongIds]).toEqual(["1", "2"]);
+  });
+
+  it("校正期间完成的新红心不会被旧列表响应覆盖", async () => {
+    const store = loggedInStore();
+    let finishOldLike!: (value: unknown) => void;
+    let finishNewLike!: (value: unknown) => void;
+    let finishStaleResync!: (value: unknown) => void;
+    let likeCount = 0;
+    let likelistCount = 0;
+    call.mockImplementation(async (_platform, name) => {
+      if (name === "song_like") {
+        likeCount++;
+        return new Promise((resolve) => {
+          if (likeCount === 1) finishOldLike = resolve;
+          else finishNewLike = resolve;
+        });
+      }
+      if (name === "likelist") {
+        likelistCount++;
+        if (likelistCount === 1) {
+          return new Promise((resolve) => {
+            finishStaleResync = resolve;
+          });
+        }
+        return { ok: true, status: 200, body: { code: 200, ids: [1, 2] } };
+      }
+      return { ok: true, status: 200, body: bodies[name] };
+    });
+
+    const oldLike = store.toggleLike("3");
+    store.markSessionReplaced();
+    finishOldLike({ ok: false, status: 502, body: { code: 502 } });
+    expect(await oldLike).toBe(false);
+    await vi.waitFor(() => expect(likelistCount).toBe(1));
+
+    const newLike = store.toggleLike("4");
+    finishNewLike({ ok: true, status: 200, body: { code: 200 } });
+    expect(await newLike).toBe(true);
+    expect(store.isLiked("4")).toBe(true);
+
+    /** 校正请求发出后新红心已结束，返回的旧列表必须丢弃并重新读取 */
+    finishStaleResync({ ok: true, status: 200, body: { code: 200, ids: ["3"] } });
+    await vi.waitFor(() => expect(likelistCount).toBe(2));
+    await vi.waitFor(() => expect([...store.likedSongIds]).toEqual(["1", "2"]));
+  });
+
+  it("红心校正请求失败后会退避重试", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = loggedInStore();
+      let finishLike!: (value: unknown) => void;
+      let likelistCount = 0;
+      call.mockImplementation(async (_platform, name) => {
+        if (name === "song_like") {
+          return new Promise((resolve) => {
+            finishLike = resolve;
+          });
+        }
+        if (name === "likelist") {
+          likelistCount++;
+          if (likelistCount === 1) {
+            return { ok: false, status: 502, body: { code: 502 }, error: "请求失败" };
+          }
+          return { ok: true, status: 200, body: { code: 200, ids: [1, 2] } };
+        }
+        return { ok: true, status: 200, body: bodies[name] };
+      });
+
+      const pending = store.toggleLike("3");
+      store.markSessionReplaced();
+      finishLike({ ok: false, status: 502, body: { code: 502 } });
+      expect(await pending).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(likelistCount).toBe(1);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(likelistCount).toBe(2);
+      expect([...store.likedSongIds]).toEqual(["1", "2"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("会话再次替换时，过期的红心校正会为当前会话重新发起", async () => {
+    const store = loggedInStore();
+    let finishLike!: (value: unknown) => void;
+    let finishFirstLikelist!: (value: unknown) => void;
+    let likelistCount = 0;
+    call.mockImplementation(async (_platform, name) => {
+      if (name === "song_like") {
+        return new Promise((resolve) => {
+          finishLike = resolve;
+        });
+      }
+      if (name === "likelist") {
+        likelistCount++;
+        if (likelistCount === 1) {
+          return new Promise((resolve) => {
+            finishFirstLikelist = resolve;
+          });
+        }
+        return { ok: true, status: 200, body: { code: 200, ids: [1, 2] } };
+      }
+      return { ok: true, status: 200, body: bodies[name] };
+    });
+
+    const pending = store.toggleLike("3");
+    store.markSessionReplaced();
+    finishLike({ ok: false, status: 502, body: { code: 502 } });
+    expect(await pending).toBe(false);
+    await vi.waitFor(() => expect(likelistCount).toBe(1));
+
+    store.markSessionReplaced();
+    finishFirstLikelist({ ok: true, status: 200, body: { code: 200, ids: [1, 2, 3] } });
+    await vi.waitFor(() => expect(likelistCount).toBe(2));
+    await vi.waitFor(() => expect([...store.likedSongIds]).toEqual(["1", "2"]));
+  });
+
+  it("账号变更前发出的红心请求失败后会使旧列表快照失效", async () => {
+    const store = loggedInStore();
+    let finishLike!: (value: unknown) => void;
+    let finishSnapshot!: (value: unknown) => void;
+    let likelistCount = 0;
+    call.mockImplementation(async (_platform, name) => {
+      if (name === "song_like") {
+        return new Promise((resolve) => {
+          finishLike = resolve;
+        });
+      }
+      if (name === "likelist") {
+        likelistCount++;
+        if (likelistCount === 1) {
+          return new Promise((resolve) => {
+            finishSnapshot = resolve;
+          });
+        }
+        return { ok: true, status: 200, body: { code: 200, ids: [1, 2, 3] } };
+      }
+      return { ok: true, status: 200, body: bodies[name] };
+    });
+
+    const pendingLike = store.toggleLike("3");
+    store.markSessionReplaced();
+    const loading = store.loadContent(1);
+    await vi.waitFor(() => expect(likelistCount).toBe(1));
+
+    finishLike({ ok: true, status: 200, body: { code: 200 } });
+    expect(await pendingLike).toBe(false);
+    await vi.waitFor(() => expect(likelistCount).toBe(2));
+    await vi.waitFor(() => expect([...store.likedSongIds]).toEqual(["1", "2", "3"]));
+
+    finishSnapshot({ ok: true, status: 200, body: { code: 200, ids: [1, 2] } });
+    await loading;
+    expect([...store.likedSongIds]).toEqual(["1", "2", "3"]);
+  });
+
+  it("账号切换后旧账号失败的红心请求不作废新账号的红心列表", async () => {
+    const store = loggedInStore();
+    let finishLike!: (value: unknown) => void;
+    let finishSnap!: (value: unknown) => void;
+    call.mockImplementation(async (_platform, name) => {
+      if (name === "song_like") {
+        return new Promise((resolve) => {
+          finishLike = resolve;
+        });
+      }
+      if (name === "likelist") {
+        return new Promise((resolve) => {
+          finishSnap = resolve;
+        });
+      }
+      return { ok: true, status: 200, body: bodies[name] };
+    });
+
+    const pendingLike = store.toggleLike("3");
+    bodies.login_status = {
+      data: { code: 200, account: { id: 2 }, profile: { userId: 2, nickname: "账号二" } },
+    };
+    await store.fetchStatus();
+    await vi.waitFor(() =>
+      expect(call.mock.calls.some(([, name]) => name === "likelist")).toBe(true),
+    );
+
+    finishLike({ ok: true, status: 200, body: { code: 500, msg: "操作失败" } });
+    expect(await pendingLike).toBe(false);
+    finishSnap({ ok: true, status: 200, body: { code: 200, ids: [9, 10] } });
+
+    await vi.waitFor(() => expect([...store.likedSongIds]).toEqual(["9", "10"]));
+  });
+
+  it("会话替换校正红心后会刷新已加载的喜欢歌单", async () => {
+    const store = loggedInStore();
+    await store.loadContent(1);
+    await store.ensureLikedPlaylist();
+    expect(store.likedPlaylistTracks.map(({ id }) => id)).toEqual(["1"]);
+
+    bodies.likelist = { code: 200, ids: [1, 2, 3] };
+    bodies.playlist_detail = {
+      code: 200,
+      playlist: {
+        ...playlist,
+        trackIds: [{ id: 1 }, { id: 2 }, { id: 3 }],
+        tracks: [song(1), song(3)],
+      },
+    };
+    let finish!: (value: unknown) => void;
+    call.mockImplementation(async (_platform, name) => {
+      if (name === "song_like") {
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      }
+      return { ok: true, status: 200, body: bodies[name] };
+    });
+
+    const pending = store.toggleLike("4");
+    store.markSessionReplaced();
+    finish({ ok: false, status: 502, body: { code: 502 }, error: "请求失败" });
+    expect(await pending).toBe(false);
+
+    await vi.waitFor(() =>
+      expect(store.likedPlaylistTracks.map(({ id }) => id)).toEqual(["1", "3"]),
+    );
+  });
+
+  it("视频点赞在账号切换后返回未执行", async () => {
+    const store = loggedInStore();
+    let finish!: (value: unknown) => void;
+    call.mockImplementation(async (_platform, name) => {
+      if (name === "resource_like") {
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      }
+      return { ok: true, status: 200, body: bodies[name] };
+    });
+
+    const pending = store.toggleVideoLike("mv", "123", true);
+    store.markSessionReplaced();
+    finish({ ok: true, status: 200, body: { code: 200 } });
+
+    expect(await pending).toBe(false);
+    const request = call.mock.calls.find(([, name]) => name === "resource_like");
+    expect(request?.[2]).toMatchObject({
+      threadId: "R_MV_5_123",
+      t: 1,
+      _expectedUserId: 1,
+    });
+  });
+
   it("401 不会自动改写喜欢歌单", async () => {
     const store = loggedInStore();
     store.playlists = [{ id: "10", name: "我喜欢的音乐" }];
@@ -401,5 +675,361 @@ describe("平台用户会话与喜欢列表", () => {
     expect(store.isLiked("3")).toBe(false);
     expect(call.mock.calls.filter(([, name]) => name === "song_like")).toHaveLength(1);
     expect(call.mock.calls.some(([, name]) => name === "playlist_tracks")).toBe(false);
+  });
+
+  it("后续收藏失败不会夺走前序取消收藏的本地回退路径", async () => {
+    const store = loggedInStore();
+    const mv: VideoItem = {
+      id: "m1",
+      kind: "mv",
+      title: "MV",
+      playCount: 0,
+      duration: 1000,
+      artists: [],
+    };
+    store.mvs = [mv];
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    let markAStarted!: () => void;
+    const aStarted = new Promise<void>((resolve) => {
+      markAStarted = resolve;
+    });
+    call.mockImplementation(async (_platform, name, params) => {
+      if (name === "mv_sub") {
+        if (params?.t !== 1) {
+          markAStarted();
+          await gateA;
+          return { ok: true, status: 200, body: { code: 200 } };
+        }
+        return { ok: true, status: 200, body: { code: 500 } };
+      }
+      if (name === "mv_sublist") {
+        return { ok: false, status: 500, body: { code: 500 }, error: "请求失败" };
+      }
+      return { ok: true, status: 200, body: bodies[name] };
+    });
+
+    const pendingA = store.toggleMvSubscribe("m1", false);
+    await aStarted;
+    const pendingB = store.toggleMvSubscribe("m1", true);
+    const expectationB = expect(pendingB).rejects.toThrow();
+    releaseA();
+    await pendingA;
+    await expectationB;
+
+    expect(store.mvs.some((item) => item.id === "m1")).toBe(false);
+  });
+
+  it("账号切换后排队中的收藏返回未执行", async () => {
+    const store = loggedInStore();
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    let markAStarted!: () => void;
+    const aStarted = new Promise<void>((resolve) => {
+      markAStarted = resolve;
+    });
+    call.mockImplementation(async (_platform, name) => {
+      if (name === "mv_sub") {
+        markAStarted();
+        await gateA;
+        return { ok: true, status: 200, body: { code: 200 } };
+      }
+      return { ok: true, status: 200, body: bodies[name] };
+    });
+
+    const pendingA = store.toggleMvSubscribe("m1", true);
+    await aStarted;
+    const pendingB = store.toggleMvSubscribe("m1", false);
+    const resultA = expect(pendingA).resolves.toBe(false);
+    const resultB = expect(pendingB).resolves.toBe(false);
+    store.clearContent();
+    releaseA();
+
+    await resultA;
+    await resultB;
+    expect(call.mock.calls.filter(([, name]) => name === "mv_sub")).toHaveLength(1);
+  });
+
+  it("会话替换后排队中的收藏返回未执行", async () => {
+    const store = loggedInStore();
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    let markAStarted!: () => void;
+    const aStarted = new Promise<void>((resolve) => {
+      markAStarted = resolve;
+    });
+    call.mockImplementation(async (_platform, name) => {
+      if (name === "mv_sub") {
+        markAStarted();
+        await gateA;
+        return { ok: true, status: 200, body: { code: 200 } };
+      }
+      return { ok: true, status: 200, body: bodies[name] };
+    });
+
+    const pendingA = store.toggleMvSubscribe("m1", true);
+    await aStarted;
+    const pendingB = store.toggleMvSubscribe("m1", false);
+    const resultA = expect(pendingA).resolves.toBe(false);
+    const resultB = expect(pendingB).resolves.toBe(false);
+    store.markSessionReplaced();
+    releaseA();
+
+    await resultA;
+    await resultB;
+    expect(call.mock.calls.filter(([, name]) => name === "mv_sub")).toHaveLength(1);
+  });
+
+  it("全量刷新提交的列表不会被在途收藏同步覆盖", async () => {
+    const store = loggedInStore();
+    const makeMv = (id: string): VideoItem => ({
+      id,
+      kind: "mv",
+      title: id,
+      playCount: 0,
+      duration: 1000,
+      artists: [],
+    });
+    store.mvs = [makeMv("m1"), makeMv("m2")];
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    let markAStarted!: () => void;
+    const aStarted = new Promise<void>((resolve) => {
+      markAStarted = resolve;
+    });
+    let sublistCalls = 0;
+    call.mockImplementation(async (_platform, name) => {
+      if (name === "mv_sub") return { ok: true, status: 200, body: { code: 200 } };
+      if (name === "mv_sublist") {
+        sublistCalls += 1;
+        if (sublistCalls === 1) {
+          markAStarted();
+          await gateA;
+          return {
+            ok: true,
+            status: 200,
+            body: {
+              code: 200,
+              data: [{ id: "m1", name: "m1", duration: 1000 }],
+              count: 1,
+              hasMore: false,
+            },
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            code: 200,
+            data: [{ id: "m2", name: "m2", duration: 1000 }],
+            count: 1,
+            hasMore: false,
+          },
+        };
+      }
+      return { ok: true, status: 200, body: bodies[name] };
+    });
+
+    const pendingA = store.toggleMvSubscribe("m1", true);
+    await aStarted;
+    await store.loadContent(1);
+    await vi.waitFor(() => expect(store.mvs.map((item) => item.id)).toEqual(["m2"]));
+
+    releaseA();
+    await pendingA;
+
+    expect(store.mvs.map((item) => item.id)).toEqual(["m2"]);
+  });
+
+  it("较新列表已提交时不再应用旧取消回退", async () => {
+    const store = loggedInStore();
+    const makeMv = (id: string): VideoItem => ({
+      id,
+      kind: "mv",
+      title: id,
+      playCount: 0,
+      duration: 1000,
+      artists: [],
+    });
+    store.mvs = [makeMv("m1"), makeMv("m2")];
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    let markAStarted!: () => void;
+    const aStarted = new Promise<void>((resolve) => {
+      markAStarted = resolve;
+    });
+    let sublistCalls = 0;
+    call.mockImplementation(async (_platform, name) => {
+      if (name === "mv_sub") return { ok: true, status: 200, body: { code: 200 } };
+      if (name === "mv_sublist") {
+        sublistCalls += 1;
+        if (sublistCalls === 1) {
+          markAStarted();
+          await gateA;
+          return {
+            ok: true,
+            status: 200,
+            body: {
+              code: 200,
+              data: [{ id: "m2", name: "m2", duration: 1000 }],
+              count: 1,
+              hasMore: false,
+            },
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            code: 200,
+            data: [{ id: "m1", name: "m1", duration: 1000 }],
+            count: 1,
+            hasMore: false,
+          },
+        };
+      }
+      return { ok: true, status: 200, body: bodies[name] };
+    });
+
+    const pendingA = store.toggleMvSubscribe("m1", false);
+    await aStarted;
+    await store.toggleMvSubscribe("m2", false);
+    expect(store.mvs.map((item) => item.id)).toEqual(["m1"]);
+
+    releaseA();
+    await pendingA;
+
+    expect(store.mvs.map((item) => item.id)).toEqual(["m1"]);
+  });
+
+  it("较新列表已提交时旧刷新失败不再回退", async () => {
+    const store = loggedInStore();
+    const makeMv = (id: string): VideoItem => ({
+      id,
+      kind: "mv",
+      title: id,
+      playCount: 0,
+      duration: 1000,
+      artists: [],
+    });
+    store.mvs = [makeMv("m1"), makeMv("m2")];
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    let markAStarted!: () => void;
+    const aStarted = new Promise<void>((resolve) => {
+      markAStarted = resolve;
+    });
+    let sublistCalls = 0;
+    call.mockImplementation(async (_platform, name) => {
+      if (name === "mv_sub") return { ok: true, status: 200, body: { code: 200 } };
+      if (name === "mv_sublist") {
+        sublistCalls += 1;
+        if (sublistCalls === 1) {
+          markAStarted();
+          await gateA;
+          return { ok: false, status: 500, body: { code: 500 }, error: "请求失败" };
+        }
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            code: 200,
+            data: [{ id: "m1", name: "m1", duration: 1000 }],
+            count: 1,
+            hasMore: false,
+          },
+        };
+      }
+      return { ok: true, status: 200, body: bodies[name] };
+    });
+
+    const pendingA = store.toggleMvSubscribe("m1", false);
+    await aStarted;
+    await store.toggleMvSubscribe("m2", false);
+    expect(store.mvs.map((item) => item.id)).toEqual(["m1"]);
+
+    releaseA();
+    await pendingA;
+
+    expect(store.mvs.map((item) => item.id)).toEqual(["m1"]);
+  });
+
+  it("全量刷新提交的列表不会被旧取消回退删除", async () => {
+    const store = loggedInStore();
+    const makeMv = (id: string): VideoItem => ({
+      id,
+      kind: "mv",
+      title: id,
+      playCount: 0,
+      duration: 1000,
+      artists: [],
+    });
+    store.mvs = [makeMv("m1"), makeMv("m2")];
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    let markAStarted!: () => void;
+    const aStarted = new Promise<void>((resolve) => {
+      markAStarted = resolve;
+    });
+    let sublistCalls = 0;
+    call.mockImplementation(async (_platform, name) => {
+      if (name === "mv_sub") return { ok: true, status: 200, body: { code: 200 } };
+      if (name === "mv_sublist") {
+        sublistCalls += 1;
+        if (sublistCalls === 1) {
+          markAStarted();
+          await gateA;
+          return {
+            ok: true,
+            status: 200,
+            body: {
+              code: 200,
+              data: [{ id: "m2", name: "m2", duration: 1000 }],
+              count: 1,
+              hasMore: false,
+            },
+          };
+        }
+        if (sublistCalls === 2) {
+          return { ok: false, status: 500, body: { code: 500 }, error: "请求失败" };
+        }
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            code: 200,
+            data: [{ id: "m1", name: "m1", duration: 1000 }],
+            count: 1,
+            hasMore: false,
+          },
+        };
+      }
+      return { ok: true, status: 200, body: bodies[name] };
+    });
+
+    const pendingA = store.toggleMvSubscribe("m1", false);
+    await aStarted;
+    await store.toggleMvSubscribe("m2", false);
+    await store.loadContent(1);
+    await vi.waitFor(() => expect(store.mvs.map((item) => item.id)).toEqual(["m1"]));
+
+    releaseA();
+    await pendingA;
+
+    expect(store.mvs.map((item) => item.id)).toEqual(["m1"]);
   });
 });

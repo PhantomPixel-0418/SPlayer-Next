@@ -89,6 +89,12 @@ const otherCategory: SettingCategory = {
           defaultValue: false,
         },
         {
+          key: "hideMvTag",
+          type: "switch",
+          binding: { store: "settings", path: "preset.hideMvTag" },
+          defaultValue: false,
+        },
+        {
           key: "showSubtitle",
           type: "switch",
           binding: { store: "settings", path: "preset.showSubtitle" },

@@ -1,13 +1,20 @@
 <script setup lang="ts">
 import type { CoverItem } from "@/types/artist";
+import type { DropdownMenuItem } from "@/components/ui/SDropdownMenu.vue";
 import type { SVirtualListExposed } from "@/components/ui/SVirtualList.vue";
 import { useFloatingPlayerBar } from "@/composables/useFloatingPlayerBar";
+import { useCopyText } from "@/composables/useCopyText";
+import { getVideoShareUrl } from "@/utils/format/shareUrl";
+import { navigateToVideo } from "@/utils/navigate";
+import IconLucidePlay from "~icons/lucide/play";
+import IconLucideCopy from "~icons/lucide/copy";
+import IconLucideShare2 from "~icons/lucide/share-2";
 
 export interface CoverListProps {
   /** 列表数据 */
   items: CoverItem[];
   /** 列表类型 */
-  type?: "default" | "artist";
+  type?: "default" | "artist" | "video";
   /** 是否虚拟滚动 */
   virtual?: boolean;
   /** 单项最小宽度（px） */
@@ -44,8 +51,43 @@ const props = withDefaults(defineProps<CoverListProps>(), {
 });
 
 const { t } = useI18n();
-
+const { copy } = useCopyText();
 const { isFloatingBar, PLAYER_BAR_GAP } = useFloatingPlayerBar();
+
+/** 视频卡片右键菜单 */
+const videoMenuItems = computed<DropdownMenuItem[]>(() => [
+  { key: "play", label: t("video.menu.play"), icon: markRaw(IconLucidePlay) },
+  {
+    key: "copyName",
+    label: t("video.menu.copyName"),
+    icon: markRaw(IconLucideCopy),
+    separator: true,
+  },
+  { key: "copyId", label: t("video.menu.copyId"), icon: markRaw(IconLucideCopy) },
+  { key: "share", label: t("video.menu.share"), icon: markRaw(IconLucideShare2) },
+]);
+
+/**
+ * 执行视频卡片右键菜单
+ * @param key - 菜单项标识
+ * @param item - 触发菜单的视频卡片
+ */
+const handleVideoMenuSelect = async (key: string, item: CoverItem): Promise<void> => {
+  switch (key) {
+    case "play":
+      navigateToVideo(item.id, item.videoKind ?? "mv");
+      break;
+    case "copyName":
+      await copy(item.title);
+      break;
+    case "copyId":
+      await copy(item.id);
+      break;
+    case "share":
+      await copy(getVideoShareUrl(item.videoKind ?? "mv", item.id));
+      break;
+  }
+};
 
 /** 虚拟模式底部 padding：悬浮播放栏下留白避免遮挡 */
 const virtualPaddingBottom = computed(() =>
@@ -86,8 +128,13 @@ const colWidth = computed(() => {
   return (innerWidth.value - (columnCount.value - 1) * props.gap) / columnCount.value;
 });
 
-/** 行高 = 封面方形（aspect-square = colWidth）+ 信息区 + 行间距 */
-const rowHeight = computed(() => colWidth.value + INFO_HEIGHT + props.gap);
+/** 封面高度：视频卡片为 16:9，其余为正方形 */
+const coverHeight = computed(() =>
+  props.type === "video" ? (colWidth.value * 9) / 16 : colWidth.value,
+);
+
+/** 行高 = 封面高度 + 信息区 + 行间距 */
+const rowHeight = computed(() => coverHeight.value + INFO_HEIGHT + props.gap);
 
 interface Row {
   id: string;
@@ -148,15 +195,29 @@ const getRowKey = (row: Row): string => row.id;
           gap: `${gap}px`,
         }"
       >
-        <CoverCard
-          v-for="item in row.items"
-          :key="item.id"
-          :item="item"
-          :type="type"
-          :rounded="rounded"
-          :fallback="fallback"
-          @click="emit('click', item)"
-        />
+        <template v-for="item in row.items" :key="item.id">
+          <SContextMenu
+            v-if="type === 'video'"
+            :items="videoMenuItems"
+            @select="(key) => handleVideoMenuSelect(key, item)"
+          >
+            <CoverCard
+              :item="item"
+              :type="type"
+              :rounded="rounded"
+              :fallback="fallback"
+              @click="emit('click', item)"
+            />
+          </SContextMenu>
+          <CoverCard
+            v-else
+            :item="item"
+            :type="type"
+            :rounded="rounded"
+            :fallback="fallback"
+            @click="emit('click', item)"
+          />
+        </template>
       </div>
     </template>
   </SVirtualList>
@@ -170,14 +231,28 @@ const getRowKey = (row: Row): string => row.id;
       gap: `${gap}px`,
     }"
   >
-    <CoverCard
-      v-for="item in items"
-      :key="item.id"
-      :item="item"
-      :type="type"
-      :rounded="rounded"
-      :fallback="fallback"
-      @click="emit('click', item)"
-    />
+    <template v-for="item in items" :key="item.id">
+      <SContextMenu
+        v-if="type === 'video'"
+        :items="videoMenuItems"
+        @select="(key) => handleVideoMenuSelect(key, item)"
+      >
+        <CoverCard
+          :item="item"
+          :type="type"
+          :rounded="rounded"
+          :fallback="fallback"
+          @click="emit('click', item)"
+        />
+      </SContextMenu>
+      <CoverCard
+        v-else
+        :item="item"
+        :type="type"
+        :rounded="rounded"
+        :fallback="fallback"
+        @click="emit('click', item)"
+      />
+    </template>
   </div>
 </template>
