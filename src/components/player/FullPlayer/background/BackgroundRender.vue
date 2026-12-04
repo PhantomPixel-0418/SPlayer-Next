@@ -1,13 +1,22 @@
 <script setup lang="ts">
 import {
   type BaseRenderer,
+  type TitaniumRendererOptions,
   BackgroundRender as CoreBackgroundRender,
+  MeshGradientRenderer,
+  IsolationRenderer,
+  TitaniumRenderer,
 } from "@applemusic-like-lyrics/core";
-import type { PlayerBgRenderer, TitaniumBgOptions } from "@/types/settings";
+import type { PlayerBgRenderer } from "@/types/settings";
 import { getFftFrame } from "@/services/playback";
 import { acquireFft, releaseFft } from "@/services/fftCapture";
 import { getBassPulse, toAmllLowFreqVolume } from "@/services/audioFeatures";
-import { resolveRendererClass } from "@/utils/bgRenderer";
+
+const RENDERER_MAP: Record<PlayerBgRenderer, new (canvas: HTMLCanvasElement) => BaseRenderer> = {
+  mesh: MeshGradientRenderer,
+  isolation: IsolationRenderer,
+  titanium: TitaniumRenderer,
+};
 
 export interface BackgroundRenderProps {
   /** 专辑封面资源 URL */
@@ -28,8 +37,8 @@ export interface BackgroundRenderProps {
   renderEngine?: PlayerBgRenderer;
   /** 自定义渲染器类（若指定则优先于 renderEngine） */
   renderer?: new (...args: ConstructorParameters<typeof BaseRenderer>) => BaseRenderer;
-  /** 流沙渲染器参数，仅 renderEngine 为 titanium 时生效 */
-  titaniumOptions?: TitaniumBgOptions;
+  /** Titanium 渲染器选项，仅在 titanium 引擎下生效 */
+  titaniumOptions?: Partial<TitaniumRendererOptions>;
 }
 
 const props = withDefaults(defineProps<BackgroundRenderProps>(), {
@@ -49,6 +58,16 @@ const visibility = useDocumentVisibility();
 
 // 外部渲染器实例引用
 const bgRenderRef = shallowRef<CoreBackgroundRender<BaseRenderer>>();
+
+/**
+ * 将 Titanium 专属选项同步到底层渲染器
+ */
+const applyRendererOptions = () => {
+  const inner = bgRenderRef.value?.getRenderer();
+  if (inner instanceof TitaniumRenderer && props.titaniumOptions) {
+    inner.setOptions(props.titaniumOptions);
+  }
+};
 
 /**
  * 统一同步更新属性状态到底层渲染器
@@ -74,6 +93,7 @@ const updateRendererState = () => {
   renderer.setFPS(props.fps);
   renderer.setRenderScale(props.renderScale);
   renderer.setHasLyric(props.hasLyric);
+  applyRendererOptions();
   syncRendererMotion();
 };
 
@@ -106,20 +126,6 @@ const BASS_DECAY = 0.14;
 let smoothedPulse = 0;
 let lastFftFrame: readonly [number[], number[]] = [[], []];
 
-/** AMLL 低频音量基线，其渲染器以 1.0 表示无节拍 */
-const AMLL_VOLUME_BASE = 1;
-/** AMLL 低频音量区间，配合基线构成 [1, 3.4] */
-const AMLL_VOLUME_RANGE = 2.4;
-
-/**
- * 流沙渲染器按 [0, 1] 取值，需把 AMLL 的 [1, 3.4] 归一化回去，
- * 否则其内部 clamp01 会把任何输入恒钳为 1，脉动完全失效
- * @param volume - AMLL 低频音量
- * @returns 归一化后的低频音量
- */
-const toTitaniumLowFreqVolume = (volume: number): number =>
-  (volume - AMLL_VOLUME_BASE) / AMLL_VOLUME_RANGE;
-
 /**
  * 从最新 FFT 帧数据计算低频音量能量值 [0.0 - 1.0]
  */
@@ -133,10 +139,7 @@ const updateLowFreqVolume = () => {
   const smoothFactor = pulse > smoothedPulse ? BASS_ATTACK : BASS_DECAY;
   smoothedPulse = smoothedPulse + smoothFactor * (pulse - smoothedPulse);
 
-  const volume = toAmllLowFreqVolume(smoothedPulse);
-  bgRenderRef.value?.setLowFreqVolume(
-    props.renderEngine === "titanium" ? toTitaniumLowFreqVolume(volume) : volume,
-  );
+  bgRenderRef.value?.setLowFreqVolume(toAmllLowFreqVolume(smoothedPulse));
 };
 
 const { resume: resumeFftLoop, pause: pauseFftLoop } = useRafFn(updateLowFreqVolume, {
@@ -179,32 +182,15 @@ const syncFftCapture = () => {
     if (!props.enableBeat) {
       smoothedPulse = 0;
       lastFftFrame = [[], []];
-      // 流沙渲染器的无节拍基线是 0，其余渲染器是 1
-      bgRenderRef.value?.setLowFreqVolume(props.renderEngine === "titanium" ? 0 : 1.0);
+      bgRenderRef.value?.setLowFreqVolume(1.0);
     }
   }
 };
 
 /** 获取当前设置对应的背景渲染器类 */
-const getRendererClass = (): new (canvas: HTMLCanvasElement) => BaseRenderer => {
+const getRendererClass = () => {
   if (props.renderer) return props.renderer;
-  return resolveRendererClass(props.renderEngine ?? "mesh");
-};
-
-/** 流沙渲染器专属选项通道 */
-interface RendererOptionsChannel {
-  setOptions(patch: Partial<TitaniumBgOptions>): void;
-}
-
-/**
- * 下发流沙渲染器参数；包装类不透传，需经 getRenderer 拿实例本体
- * 必须按渲染器身份过滤：isolation 也有同名 setOptions，且其 dithering /
- * paletteAlgorithm 与本渲染器同名，直接下发会静默改掉对方的选项
- */
-const applyTitaniumOptions = () => {
-  if (props.renderEngine !== "titanium" || !props.titaniumOptions) return;
-  const renderer = bgRenderRef.value?.getRenderer() as Partial<RendererOptionsChannel> | undefined;
-  renderer?.setOptions?.(props.titaniumOptions);
+  return RENDERER_MAP[props.renderEngine ?? "mesh"] ?? MeshGradientRenderer;
 };
 
 /**
@@ -224,9 +210,6 @@ const initRenderer = () => {
 
   updateRendererState();
   syncFftCapture();
-
-  // 应用 Titanium 选项
-  applyTitaniumOptions();
 };
 
 /**
@@ -316,8 +299,10 @@ watch(
   },
 );
 
-// 父组件传入的是 store 内 reactive 对象的同一引用，字段变化不换引用，必须深监听
-watch(() => props.titaniumOptions, applyTitaniumOptions, { deep: true });
+watch(
+  () => props.titaniumOptions,
+  () => applyRendererOptions(),
+);
 
 defineExpose({
   bgRender: bgRenderRef,

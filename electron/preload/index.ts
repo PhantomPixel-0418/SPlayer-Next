@@ -1,5 +1,6 @@
 import type { LyricEnhancementRequest } from "@shared/types/lyricEnhancement";
 import os from "os";
+import type { LyricFormat } from "lyric-kit";
 import type { PlaybackQueueSnapshot } from "@shared/types/music";
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { electronAPI } from "@electron-toolkit/preload";
@@ -60,7 +61,7 @@ const subscribe = <T>(channel: string, callback: (data: T) => void): (() => void
  * @returns nsis | portable | appx | dmg | appimage
  */
 const getInstallType = (): "nsis" | "portable" | "appx" | "dmg" | "appimage" => {
-  if (process.env.PORTABLE_EXECUTABLE_DIR) return "portable";
+  if (process.env.SPLAYER_PORTABLE === "1") return "portable";
   if (process.execPath.includes("WindowsApps")) return "appx";
   if (process.platform === "darwin") return "dmg";
   if (process.platform === "linux") return "appimage";
@@ -245,6 +246,13 @@ const api = {
      */
     respondQueue: (requestId: string, snapshot: PlaybackQueueSnapshot) =>
       ipcRenderer.send(`player:queue-response:${requestId}`, snapshot),
+    /**
+     * 回传外部定位请求的结果
+     * @param requestId - 定位请求标识
+     * @param success - 是否已定位到目标位置
+     */
+    respondSeek: (requestId: string, success: boolean) =>
+      ipcRenderer.send(`player:seek-response:${requestId}`, success),
     // 订阅主进程推送的播放事件
     onEvent: (callback: (event: unknown) => void) => subscribe("player:event", callback),
   },
@@ -426,6 +434,9 @@ const api = {
       subscribe("desktopLyric:configChange", callback),
     // 将窗口高度锁定到指定像素
     setHeight: (height: number) => ipcRenderer.invoke("desktopLyric:setHeight", height),
+    // 根据排列方向更新窗口锁定边尺寸
+    setLayout: (orientation: "horizontal" | "vertical", fixedSize: number) =>
+      ipcRenderer.invoke("desktopLyric:setLayout", orientation, fixedSize),
     // 上报解锁按钮在窗口内容区内的命中区域
     setUnlockButtonBounds: (bounds: DesktopLyricUnlockButtonBounds) =>
       ipcRenderer.send("desktopLyric:setUnlockButtonBounds", bounds),
@@ -579,9 +590,15 @@ const api = {
       ipcRenderer.invoke("lyrics:fetchTTMLOverlay", track, platform),
     // 按元数据搜索 AMLL TTML DB
     searchTTML: (track: unknown) => ipcRenderer.invoke("lyrics:searchTTML", track),
-    // 在本地 TTML 歌词库目录中按元信息匹配
-    matchLocalTTML: (track: unknown) => ipcRenderer.invoke("lyrics:matchLocalTTML", track),
-    // 选择本地 TTML 歌词库目录
+    /**
+     * 在本地歌词库中选择符合格式偏好的歌词
+     * @param track - 当前歌曲
+     * @param order - 格式优先级
+     * @returns 歌词原文读取结果
+     */
+    matchLocalLyric: (track: Track, order: readonly LyricFormat[]) =>
+      ipcRenderer.invoke("lyrics:matchLocalLyric", track, order),
+    // 选择本地歌词库目录
     pickLyricRepoDir: () => ipcRenderer.invoke("lyrics:pickLyricRepoDir"),
     // 枚举本地音频同目录下的外挂歌词文件，供下一首歌词预载
     findLocalExternalLyrics: (audioPath: string) =>

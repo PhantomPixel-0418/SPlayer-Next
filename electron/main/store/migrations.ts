@@ -41,4 +41,20 @@ export const migrations: Migration[] = [
         .catch(() => {});
     },
   },
+  {
+    // 本地 TTML 歌词库扩展为通用歌词库：单目录改为多目录，旧开关改名
+    version: 4,
+    migrate: (data) => {
+      const localLyric = data.localLyric as typeof data.localLyric & {
+        repoDir?: string;
+        enableLocalTTMLOverride?: boolean;
+      };
+      if (localLyric.repoDir) localLyric.repoDirs = [localLyric.repoDir];
+      if (localLyric.enableLocalTTMLOverride !== undefined) {
+        localLyric.enableLocalLyricOverride = localLyric.enableLocalTTMLOverride;
+      }
+      delete localLyric.repoDir;
+      delete localLyric.enableLocalTTMLOverride;
+    },
+  },
 ];

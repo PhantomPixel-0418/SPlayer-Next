@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { defaultSystemConfig } from "@shared/defaults/settings";
+import { migrations } from "@main/store/migrations";
+import { deepMerge } from "@main/store/utils";
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
@@ -9,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   sync: vi.fn(),
 }));
 vi.mock("electron", () => ({
+  app: { isPackaged: false, getPath: () => "" },
   dialog: {},
   ipcMain: {
     handle: (name: string, handler: (...args: unknown[]) => unknown) =>
@@ -18,6 +22,7 @@ vi.mock("electron", () => ({
 vi.mock("@main/store", () => ({
   store: { set: mocks.set, clear: mocks.clear, replaceAll: mocks.replaceAll },
 }));
+vi.mock("@main/services/localLyricRepo", () => ({ pruneLocalLyricRepos: vi.fn() }));
 vi.mock("@main/services/updater", () => ({
   getUpdateState: () => ({ phase: mocks.phase }),
   syncUpdateChannel: mocks.sync,
@@ -67,5 +72,15 @@ describe("更新配置入口", () => {
     );
     expect(mocks.set).not.toHaveBeenCalled();
     expect(mocks.sync).not.toHaveBeenCalled();
+  });
+});
+
+it.each(["D:\\Lyrics", ""])("迁移旧版歌词库目录 %j 和开关", (repoDir) => {
+  const localLyric = { repoDir, enableLocalTTMLOverride: !!repoDir };
+  const config = deepMerge(defaultSystemConfig, { localLyric });
+  migrations.find((migration) => migration.version === 4)!.migrate(config);
+  expect(config.localLyric).toEqual({
+    repoDirs: repoDir ? [repoDir] : [],
+    enableLocalLyricOverride: !!repoDir,
   });
 });

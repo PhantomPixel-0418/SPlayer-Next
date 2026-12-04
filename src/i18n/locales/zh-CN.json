@@ -267,9 +267,10 @@
     "error": {
       "unsupported": "当前平台不支持本机采集",
       "no-device": "未找到可用的音频设备",
-      "permission-denied": "缺少麦克风权限，请在系统设置中授权",
+      "permission-denied": "请在系统设置中允许 SPlayer 录制{source}",
       "capture-failed": "音频采集失败",
       "silent-input": "没有采集到声音，请检查音频输出",
+      "silent-system-mac": "未采集到系统声音。请确认其他应用正在播放，并在系统设置的「隐私与安全性」中允许 SPlayer 录制系统音频",
       "network": "匹配服务不可用，请稍后重试",
       "afp-unavailable": "音频指纹库不可用",
       "unknown": "识别失败，请重试"
@@ -700,6 +701,26 @@
     "removeTitle": "删除云盘歌曲",
     "removeConfirmOne": "确认从云盘删除「{title}」？此操作不可撤销",
     "removeConfirm": "确认从云盘删除选中的 {count} 首歌？此操作不可撤销",
+    "match": {
+      "action": "歌曲信息纠错",
+      "title": "云盘歌曲信息纠错",
+      "sourceId": "原歌曲 ID",
+      "targetId": "匹配的 ID",
+      "targetIdPlaceholder": "请输入要匹配的歌曲 ID",
+      "verify": "验证",
+      "verified": "验证成功",
+      "confirm": "确认纠正",
+      "inputRequired": "请输入要匹配的歌曲 ID",
+      "invalidId": "请输入有效的数字歌曲 ID",
+      "notFound": "未找到该歌曲，请重试",
+      "verifySuccess": "验证成功",
+      "verifyFailed": "验证失败，请重试",
+      "needLogin": "请先登录网易云账号",
+      "sameId": "与原歌曲 ID 一致，无需纠正",
+      "needVerify": "歌曲未通过验证，请先点击验证",
+      "success": "歌曲信息纠正成功",
+      "failed": "纠正失败，请重试"
+    },
     "upload": {
       "button": "上传",
       "title": "上传到云盘",
@@ -831,7 +852,7 @@
       "audioSource": "播放音源",
       "scrobble": "听歌打卡",
       "lyricContent": "歌词内容",
-      "lyricTTML": "TTML 歌词",
+      "lyricExtensions": "歌词扩展",
       "lyricExclude": "歌词排除",
       "lyricTranslationPronunciation": "翻译与发音",
       "lyricGeneral": "内容样式",
@@ -1492,6 +1513,12 @@
       "label": "双行显示",
       "description": "同时显示当前行与下一行"
     },
+    "desktopLyricOrientation": {
+      "label": "排列方向",
+      "description": "切换桌面歌词横排或竖排显示",
+      "horizontal": "横排",
+      "vertical": "竖排"
+    },
     "desktopLyricAlign": {
       "label": "对齐方式",
       "description": "歌词文本的水平对齐",
@@ -1692,8 +1719,7 @@
       "label": "渲染引擎",
       "description": "选择流体背景渲染引擎",
       "mesh": "网格渐变渲染器",
-      "isolation": "isolation 渲染器",
-      "pixi": "PixiJS 渲染器",
+      "isolation": "Isolation 渲染器",
       "titanium": "Titanium 流沙渲染器"
     },
     "playerBgFlowSpeed": {
@@ -1716,34 +1742,29 @@
       "label": "背景跳动",
       "description": "使流体背景随音乐低频节拍产生脉动效果"
     },
-    "titaniumPaletteAlgorithm": {
-      "label": "封面取色算法",
-      "description": "从封面提取主色所用的聚类算法",
+    "playerBgTitaniumPaletteAlgorithm": {
+      "label": "取色算法",
       "auto": "自动择优（K-Means / 八叉树）",
       "kmeans": "K-Means",
       "octtree": "八叉树"
     },
-    "titaniumGrain": {
-      "label": "颗粒强度",
-      "description": "细颗粒的粉末质感强度"
+    "playerBgTitaniumGrain": {
+      "label": "颗粒强度"
     },
-    "titaniumSparkle": {
-      "label": "闪粉强度",
-      "description": "金属闪粉的强度"
+    "playerBgTitaniumSparkle": {
+      "label": "闪粉强度"
     },
-    "titaniumSheen": {
-      "label": "金属高光",
-      "description": "金属高光的强度"
+    "playerBgTitaniumSheen": {
+      "label": "金属高光"
     },
-    "titaniumMetalness": {
-      "label": "金属化",
-      "description": "向画面亮度去饱和的金属化程度"
+    "playerBgTitaniumMetalness": {
+      "label": "金属化"
     },
-    "titaniumCrestShift": {
+    "playerBgTitaniumCrestShiftMs": {
       "label": "锋线迁移时长",
-      "description": "更换封面时锋线迁移到新姿态所需的时长"
+      "description": "换封面时锋线迁移的时长（毫秒）"
     },
-    "titaniumDithering": {
+    "playerBgTitaniumDithering": {
       "label": "抖动",
       "description": "叠加极弱噪声消除颗粒产生的色带"
     },
@@ -2298,16 +2319,16 @@
       "label": "插件管理",
       "description": "导入、启用或卸载扩展脚本"
     },
-    "enableLocalTTMLOverride": {
-      "label": "启用本地 TTML 歌词库",
-      "description": "从指定目录按歌曲元信息匹配 .ttml，命中后优先于在线歌词"
+    "enableLocalLyricOverride": {
+      "label": "启用本地歌词库",
+      "description": "从指定目录按歌曲元信息或文件名中的歌曲 ID 匹配歌词文件，命中后优先于在线歌词"
     },
-    "localLyricRepoDir": {
+    "localLyricRepoDirs": {
       "label": "歌词库目录",
-      "description": "选择一个存放 TTML 歌词的目录，软件会按元信息在其中查找",
-      "choose": "选择目录",
-      "clear": "清除",
-      "unset": "未设置目录"
+      "description": "选择存放歌词文件的目录（支持 .ttml / .lrc / .lys / .ass / .srt），递归按元信息匹配，或命名为「歌曲ID.后缀」/「任意前缀.歌曲ID.后缀」匹配在线音乐平台歌曲 ID",
+      "choose": "添加目录",
+      "clear": "移除",
+      "unset": "尚未添加目录"
     },
     "fileCacheManager": {
       "label": "缓存管理",
@@ -2404,7 +2425,7 @@
     },
     "downloadEmbedMeta": {
       "label": "内嵌元信息",
-      "description": "将标题、艺术家、专辑写入文件标签"
+      "description": "将标题、艺术家、专辑、音轨号、碟号、年份、流派等写入文件标签"
     },
     "downloadEmbedLyric": {
       "label": "内嵌歌词",
@@ -2567,6 +2588,7 @@
     "FILE_NOT_SELECTED": "未选择文件",
     "NETWORK_ERROR": "音源连接失败，请检查网络或更换音源",
     "NETWORK_TIMEOUT": "音源响应超时，请检查网络或更换音源",
+    "PLAYBACK_FAILED": "暂时无法继续播放",
     "URL_RESOLVE_FAILED": "无法获取播放地址",
     "NO_PLUGIN_AVAILABLE": "未找到可用的音源插件",
     "NETEASE_LOGIN_EXPIRED": "登录已失效，已切换为游客模式",

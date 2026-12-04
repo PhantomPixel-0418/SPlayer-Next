@@ -42,6 +42,7 @@ export const defaultSystemConfig: SystemConfig = {
     scanDirs: [],
   },
   desktopLyric: {
+    orientation: "horizontal",
     fontSize: 24,
     fontWeight: 600,
     fontFamily: "",
@@ -101,8 +102,8 @@ export const defaultSystemConfig: SystemConfig = {
     amllDbServer: "",
   },
   localLyric: {
-    enableLocalTTMLOverride: false,
-    repoDir: "",
+    enableLocalLyricOverride: false,
+    repoDirs: [],
   },
   cache: {
     dir: null,
