@@ -10,12 +10,24 @@ export interface SDrawerProps {
   side?: "left" | "right";
   /** 抽屉宽度，支持 CSS 值 */
   width?: string;
+  /** 距窗口顶部的距离，支持 CSS 值 */
+  top?: string;
+  /** 距窗口底部的距离，支持 CSS 值 */
+  bottom?: string;
   /** 标题（无障碍必需，不传则视觉隐藏） */
   title?: string;
   /** 描述文本 */
   description?: string;
+  /** 是否显示头部 */
+  showHeader?: boolean;
   /** 是否显示关闭按钮 */
   closable?: boolean;
+  /** 关闭按钮的无障碍名称 */
+  closeLabel?: string;
+  /** 内容区附加类名，默认纵向滚动 */
+  contentClass?: string;
+  /** 抽屉层级，低于标题栏和播放条时传入 */
+  zIndex?: number;
   /** 封面主题模式 */
   cover?: boolean;
 }
@@ -24,6 +36,9 @@ const props = withDefaults(defineProps<SDrawerProps>(), {
   modal: true,
   side: "right",
   width: "320px",
+  top: "0px",
+  bottom: "0px",
+  showHeader: true,
   closable: true,
   cover: false,
 });
@@ -32,7 +47,9 @@ const emit = defineEmits<{
   "update:open": [value: boolean];
 }>();
 
-const { zIndex, onOpenChange } = usePopupZIndex();
+const { t } = useI18n();
+const { zIndex, onOpenChange } = usePopupZIndex(props.zIndex);
+const closeLabelText = computed(() => props.closeLabel || t("common.close"));
 
 const isOpen = ref(props.open ?? false);
 
@@ -50,9 +67,9 @@ const setOpen = (val: boolean): void => {
   emit("update:open", val);
 };
 
-const contentClass = computed(() => {
+const panelClass = computed(() => {
   const base = [
-    "fixed top-0 bottom-0 flex flex-col focus:outline-none",
+    "fixed flex flex-col focus:outline-none",
     props.cover
       ? "bg-transparent text-cover shadow-none"
       : "bg-surface-bright text-on-surface shadow-xl",
@@ -85,22 +102,25 @@ const contentClass = computed(() => {
       <!-- 遮罩层 -->
       <DialogOverlay
         v-if="modal"
-        :style="{ zIndex }"
+        :style="{ zIndex, top, bottom }"
         :class="[
-          'fixed inset-0',
+          'fixed inset-x-0',
           'data-[state=open]:animate-overlay-in data-[state=closed]:animate-overlay-out',
           cover ? 'bg-black/30 backdrop-blur-xl' : 'bg-black/40',
         ]"
       />
 
       <!-- 抽屉面板 -->
-      <DialogContent :class="contentClass" :style="{ width, zIndex }">
+      <DialogContent :class="panelClass" :style="{ width, top, bottom, zIndex }">
         <!-- 无障碍标题（始终存在，视觉隐藏） -->
         <DialogTitle class="sr-only">{{ title ?? "抽屉" }}</DialogTitle>
         <DialogDescription class="sr-only">{{ description ?? "" }}</DialogDescription>
 
         <!-- 头部 -->
-        <div v-if="$slots.header || title || closable" class="flex items-center shrink-0 px-4 py-3">
+        <div
+          v-if="showHeader && ($slots.header || title || closable)"
+          class="flex items-center shrink-0 px-4 py-3"
+        >
           <div class="flex-1 min-w-0">
             <slot name="header">
               <span v-if="title" class="text-sm font-semibold truncate">{{ title }}</span>
@@ -112,7 +132,9 @@ const contentClass = computed(() => {
               variant="ghost"
               size="small"
               circle
-              class="ml-auto shrink-0"
+              class="ml-auto shrink-0 focus-visible:ring-2 focus-visible:ring-primary/40"
+              :title="closeLabelText"
+              :aria-label="closeLabelText"
             >
               <template #icon>
                 <IconLucideX />
@@ -122,7 +144,7 @@ const contentClass = computed(() => {
         </div>
 
         <!-- 内容 -->
-        <div class="flex-1 overflow-y-auto">
+        <div class="flex-1 min-h-0" :class="contentClass ?? 'overflow-y-auto'">
           <slot />
         </div>
 

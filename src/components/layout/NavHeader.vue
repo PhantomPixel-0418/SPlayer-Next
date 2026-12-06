@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { useSettingsDialog } from "@/settings/useSettingsDialog";
+import { toast } from "@/composables/useToast";
 import { useWindowControls } from "@/composables/useWindowControls";
 import { useThemeStore } from "@/stores/theme";
 import { useUpdateStore } from "@/stores/update";
 import { useMessageStore } from "@/stores/message";
+import { useMediaStore } from "@/stores/media";
+import { useSettingsStore } from "@/stores/settings";
 import { useUserStore } from "@/stores/user";
 import type { DropdownMenuItem } from "@/components/ui/SDropdownMenu.vue";
 import IconSun from "~icons/lucide/sun";
@@ -20,121 +23,31 @@ const { show: showSettings } = useSettingsDialog();
 const theme = useThemeStore();
 const update = useUpdateStore();
 const message = useMessageStore();
+const media = useMediaStore();
+const settings = useSettingsStore();
 const user = useUserStore();
 const messageOpen = ref(false);
-const messagePanelResizing = ref(false);
-const messagePanelSize = reactive({
-  width: message.panelSize.width,
-  height: message.panelSize.height,
-});
-const { width: viewportWidth, height: viewportHeight } = useWindowSize();
+const messageConversationOpen = ref(false);
 const { isBorderless } = useWindowControls();
-
-type MessagePanelResizeAxis = "width" | "height" | "both";
-
-const MIN_MESSAGE_PANEL_WIDTH = 400;
-const MIN_MESSAGE_PANEL_HEIGHT = 460;
-const MESSAGE_PANEL_VIEWPORT_GAP = 24;
-const MESSAGE_PANEL_TOP_GAP = 96;
-const MESSAGE_PANEL_KEYBOARD_STEP = 16;
 const BACKGROUND_MESSAGE_POLL_INTERVAL_MS = 30 * 60 * 1000;
+const MESSAGE_DRAWER_Z_INDEX = 40;
 
-const messagePanelLimits = computed(() => {
-  const maxWidth = Math.max(320, viewportWidth.value - MESSAGE_PANEL_VIEWPORT_GAP);
-  const maxHeight = Math.max(320, viewportHeight.value - MESSAGE_PANEL_TOP_GAP);
-  return {
-    minWidth: Math.min(MIN_MESSAGE_PANEL_WIDTH, maxWidth),
-    minHeight: Math.min(MIN_MESSAGE_PANEL_HEIGHT, maxHeight),
-    maxWidth,
-    maxHeight,
-  };
+/** 消息抽屉底部避让播放条，浮动模式含额外留白 */
+const messageDrawerBottom = computed(() => {
+  if (!media.track) return "12px";
+  return settings.appearance.layoutMode === "floating" ? "116px" : "92px";
 });
 
-const clampMessagePanelSize = (
-  width: number,
-  height: number,
-): { width: number; height: number } => {
-  const limits = messagePanelLimits.value;
-  return {
-    width: Math.min(limits.maxWidth, Math.max(limits.minWidth, width)),
-    height: Math.min(limits.maxHeight, Math.max(limits.minHeight, height)),
-  };
-};
-
-const messagePanelStyle = computed(() => {
-  const size = clampMessagePanelSize(messagePanelSize.width, messagePanelSize.height);
-  return { width: `${size.width}px`, height: `${size.height}px` };
-});
-
-let messagePanelResize:
-  | {
-      axis: MessagePanelResizeAxis;
-      startX: number;
-      startY: number;
-      startWidth: number;
-      startHeight: number;
-    }
-  | undefined;
-
-/** 结束消息浮窗尺寸拖拽 */
-const stopMessagePanelResize = (): void => {
-  if (messagePanelResize) {
-    message.setPanelSize(messagePanelSize.width, messagePanelSize.height);
+/** 一键标记所有消息已读 */
+const markAllMessagesRead = async (): Promise<void> => {
+  const userId = user.profile?.userId;
+  if (!userId) return;
+  try {
+    await message.markAllRead(userId);
+    toast.success(t("messages.markAllReadDone"));
+  } catch (cause) {
+    toast.error(cause instanceof Error ? cause.message : String(cause));
   }
-  messagePanelResize = undefined;
-  messagePanelResizing.value = false;
-  window.removeEventListener("pointermove", onMessagePanelResize);
-  window.removeEventListener("pointerup", stopMessagePanelResize);
-  window.removeEventListener("pointercancel", stopMessagePanelResize);
-};
-
-/** 根据指针位置更新消息浮窗尺寸 */
-const onMessagePanelResize = (event: PointerEvent): void => {
-  if (!messagePanelResize) return;
-  const widthDelta = messagePanelResize.startX - event.clientX;
-  const heightDelta = event.clientY - messagePanelResize.startY;
-  const width =
-    messagePanelResize.axis === "height"
-      ? messagePanelResize.startWidth
-      : messagePanelResize.startWidth + widthDelta;
-  const height =
-    messagePanelResize.axis === "width"
-      ? messagePanelResize.startHeight
-      : messagePanelResize.startHeight + heightDelta;
-  const size = clampMessagePanelSize(width, height);
-  messagePanelSize.width = size.width;
-  messagePanelSize.height = size.height;
-};
-
-/** 开始从左边缘或下边缘拖拽消息浮窗尺寸 */
-const startMessagePanelResize = (event: PointerEvent, axis: MessagePanelResizeAxis): void => {
-  event.preventDefault();
-  event.stopPropagation();
-  const size = clampMessagePanelSize(messagePanelSize.width, messagePanelSize.height);
-  messagePanelSize.width = size.width;
-  messagePanelSize.height = size.height;
-  messagePanelResizing.value = true;
-  messagePanelResize = {
-    axis,
-    startX: event.clientX,
-    startY: event.clientY,
-    startWidth: size.width,
-    startHeight: size.height,
-  };
-  window.addEventListener("pointermove", onMessagePanelResize);
-  window.addEventListener("pointerup", stopMessagePanelResize, { once: true });
-  window.addEventListener("pointercancel", stopMessagePanelResize, { once: true });
-};
-
-/** 使用键盘微调消息浮窗尺寸 */
-const resizeMessagePanelBy = (widthDelta: number, heightDelta: number): void => {
-  const size = clampMessagePanelSize(
-    messagePanelSize.width + widthDelta,
-    messagePanelSize.height + heightDelta,
-  );
-  messagePanelSize.width = size.width;
-  messagePanelSize.height = size.height;
-  message.setPanelSize(size.width, size.height);
 };
 
 /** 界面缩放弹窗开关 */
@@ -174,15 +87,6 @@ const onMenuSelect = (key: string): void => {
 };
 
 watch(
-  () => [message.panelSize.width, message.panelSize.height] as const,
-  ([width, height]) => {
-    if (messagePanelResizing.value) return;
-    messagePanelSize.width = width;
-    messagePanelSize.height = height;
-  },
-);
-
-watch(
   () => user.profile?.userId,
   (userId) => {
     if (!userId) {
@@ -219,7 +123,6 @@ watch(
 );
 
 onBeforeUnmount(() => {
-  stopMessagePanelResize();
   pauseBackgroundMessagePolling();
 });
 </script>
@@ -267,8 +170,21 @@ onBeforeUnmount(() => {
     <!-- 右侧 -->
     <div class="flex items-center gap-3 shrink-0">
       <NavUser />
-      <PopoverRoot v-if="user.isLoggedIn" v-model:open="messageOpen">
-        <PopoverTrigger as-child>
+      <SDrawer
+        v-if="user.isLoggedIn"
+        v-model:open="messageOpen"
+        :modal="false"
+        :title="t('messages.title')"
+        :width="'min(420px, calc(100vw - 24px))'"
+        top="76px"
+        :bottom="messageDrawerBottom"
+        :show-header="!messageConversationOpen"
+        :closable="!messageConversationOpen"
+        :close-label="t('common.close')"
+        :z-index="MESSAGE_DRAWER_Z_INDEX"
+        content-class="overflow-hidden"
+      >
+        <template #trigger>
           <SButton
             class="app-no-drag relative"
             :type="messageOpen ? 'primary' : 'default'"
@@ -287,60 +203,32 @@ onBeforeUnmount(() => {
               {{ message.totalUnread > 99 ? "99+" : message.totalUnread }}
             </span>
           </SButton>
-        </PopoverTrigger>
-        <PopoverPortal>
-          <PopoverContent
-            side="bottom"
-            align="end"
-            :side-offset="8"
-            :avoid-collisions="true"
-            :collision-padding="12"
-            :style="messagePanelStyle"
-            class="message-center-popover relative z-300 overflow-hidden rounded-xl bg-surface-bright text-sm text-on-surface shadow-lg data-[state=open]:animate-popover-in data-[state=closed]:animate-popover-out data-[state=closed]:pointer-events-none"
-            @escape-key-down="messageOpen = false"
-          >
-            <MessageCenterDialog
-              :open="messageOpen"
-              :resizing="messagePanelResizing"
-              @navigate="messageOpen = false"
-            />
-            <div
-              role="separator"
-              tabindex="0"
-              aria-orientation="vertical"
-              :title="t('messages.resizeWidth')"
-              :aria-label="t('messages.resizeWidth')"
-              class="absolute bottom-4 left-0 top-4 z-10 w-1.5 cursor-ew-resize touch-none transition-colors hover:bg-primary/25 focus-visible:bg-primary/30"
-              @pointerdown="startMessagePanelResize($event, 'width')"
-              @keydown.left.prevent="resizeMessagePanelBy(MESSAGE_PANEL_KEYBOARD_STEP, 0)"
-              @keydown.right.prevent="resizeMessagePanelBy(-MESSAGE_PANEL_KEYBOARD_STEP, 0)"
-            />
-            <div
-              role="separator"
-              tabindex="0"
-              aria-orientation="horizontal"
-              :title="t('messages.resizeHeight')"
-              :aria-label="t('messages.resizeHeight')"
-              class="absolute bottom-0 left-4 right-4 z-10 h-1.5 cursor-ns-resize touch-none transition-colors hover:bg-primary/25 focus-visible:bg-primary/30"
-              @pointerdown="startMessagePanelResize($event, 'height')"
-              @keydown.up.prevent="resizeMessagePanelBy(0, -MESSAGE_PANEL_KEYBOARD_STEP)"
-              @keydown.down.prevent="resizeMessagePanelBy(0, MESSAGE_PANEL_KEYBOARD_STEP)"
-            />
-            <div
-              role="separator"
-              tabindex="0"
-              :title="t('messages.resizeBoth')"
-              :aria-label="t('messages.resizeBoth')"
-              class="absolute bottom-0 left-0 z-20 size-4 cursor-nesw-resize touch-none rounded-tr transition-colors hover:bg-primary/30 focus-visible:bg-primary/35"
-              @pointerdown="startMessagePanelResize($event, 'both')"
-              @keydown.left.prevent="resizeMessagePanelBy(MESSAGE_PANEL_KEYBOARD_STEP, 0)"
-              @keydown.right.prevent="resizeMessagePanelBy(-MESSAGE_PANEL_KEYBOARD_STEP, 0)"
-              @keydown.up.prevent="resizeMessagePanelBy(0, -MESSAGE_PANEL_KEYBOARD_STEP)"
-              @keydown.down.prevent="resizeMessagePanelBy(0, MESSAGE_PANEL_KEYBOARD_STEP)"
-            />
-          </PopoverContent>
-        </PopoverPortal>
-      </PopoverRoot>
+        </template>
+        <template v-if="!messageConversationOpen" #header>
+          <div class="flex w-full items-center justify-between gap-3">
+            <h2 class="truncate text-base font-semibold">{{ t("messages.title") }}</h2>
+            <SButton
+              variant="text"
+              size="small"
+              class="shrink-0"
+              :loading="message.loading"
+              :disabled="message.totalUnread === 0"
+              :title="t('messages.markAllRead')"
+              @click="markAllMessagesRead"
+            >
+              <template #icon><IconLucideCheckCheck /></template>
+              {{ t("messages.markAllRead") }}
+            </SButton>
+          </div>
+        </template>
+        <MessageCenterDialog
+          class="h-full min-h-0"
+          :open="messageOpen"
+          @navigate="messageOpen = false"
+          @close="messageOpen = false"
+          @conversation-change="messageConversationOpen = $event"
+        />
+      </SDrawer>
       <SDropdownMenu :items="menuItems" @select="onMenuSelect">
         <template #trigger>
           <SButton class="app-no-drag" variant="tertiary" circle :size="40">

@@ -32,6 +32,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   back: [];
   navigate: [];
+  close: [];
   sent: [];
 }>();
 
@@ -50,6 +51,7 @@ const more = ref(false);
 const cursor = ref(0);
 const scrollRef = ref<HTMLElement | null>(null);
 const contentRef = ref<HTMLElement | null>(null);
+const backButtonRef = ref<{ $el?: HTMLElement } | null>(null);
 const inputRef = ref<{ $el: HTMLElement } | null>(null);
 const fileInputRef = ref<HTMLInputElement | null>(null);
 const emojiOpen = ref(false);
@@ -174,6 +176,7 @@ const clearMessageTextSelection = (event: PointerEvent): void => {
 
 onMounted(() => {
   void nextTick(syncDraftInputHeight);
+  void nextTick(() => backButtonRef.value?.$el?.focus());
   document.addEventListener("pointerdown", clearMessageTextSelection, true);
 });
 
@@ -524,6 +527,7 @@ onBeforeUnmount(() => {
       class="flex shrink-0 items-center gap-3 border-b border-solid border-outline-variant/30 px-5 py-3"
     >
       <SButton
+        ref="backButtonRef"
         variant="ghost"
         size="small"
         circle
@@ -542,6 +546,16 @@ onBeforeUnmount(() => {
           {{ t("messages.privateConversation") }}
         </div>
       </div>
+      <SButton
+        variant="ghost"
+        size="small"
+        circle
+        :title="t('common.close')"
+        :aria-label="t('common.close')"
+        @click="emit('close')"
+      >
+        <template #icon><IconLucideX /></template>
+      </SButton>
     </header>
 
     <div

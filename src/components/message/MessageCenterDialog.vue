@@ -6,7 +6,6 @@ import {
   fetchPrivateThreads,
   MESSAGE_PAGE_SIZE,
 } from "@/apis/message/netease";
-import { toast } from "@/composables/useToast";
 import { useMessageStore } from "@/stores/message";
 import { useUserStore } from "@/stores/user";
 import type {
@@ -18,8 +17,12 @@ import type {
 import { formatMessageTime } from "@/utils/format/message-time";
 import { openExternal } from "@/utils/url";
 
-const props = defineProps<{ open: boolean; resizing?: boolean }>();
-const emit = defineEmits<{ navigate: [] }>();
+const props = defineProps<{ open: boolean }>();
+const emit = defineEmits<{
+  navigate: [];
+  close: [];
+  conversationChange: [open: boolean];
+}>();
 
 type ActivityCategory = Exclude<MessageCategory, "private">;
 
@@ -83,6 +86,7 @@ const requestTokens = reactive<Record<MessageCategory, number>>({
   notice: 0,
 });
 const listScrollRef = ref<HTMLElement | null>(null);
+const lastThreadId = ref("");
 const listScrollPositions = reactive<Record<MessageCategory, number>>({
   private: 0,
   comment: 0,
@@ -146,7 +150,7 @@ const selectCategory = (category: string): void => {
   activeTab.value = nextCategory;
 };
 
-/** 重置浮窗内的短生命周期列表 */
+/** 重置抽屉内的短生命周期列表 */
 const resetLists = (): void => {
   privateThreads.value = [];
   activityItems.value = { comment: [], mention: [], notice: [] };
@@ -259,6 +263,7 @@ const loadCategory = (category: MessageCategory, reset: boolean): Promise<void> 
 /** 进入指定私信会话 */
 const openThread = (thread: PrivateMessageThread): void => {
   saveListScroll("private");
+  lastThreadId.value = thread.id;
   const currentUserId = user.profile?.userId;
   if (currentUserId) {
     message.markPrivateThreadRead(currentUserId, thread.user.userId, thread.lastMessageTime);
@@ -270,24 +275,28 @@ const openThread = (thread: PrivateMessageThread): void => {
   currentThread.value = { ...thread.user };
 };
 
+/** 仅整行聚焦时响应 Enter/Space，避免行内用户按钮冒泡触发 */
+const onThreadRowKeydown = (event: KeyboardEvent, thread: PrivateMessageThread): void => {
+  if (event.target !== event.currentTarget) return;
+  if (event.key !== "Enter" && event.key !== " ") return;
+  event.preventDefault();
+  openThread(thread);
+};
+
 /** 返回私信会话列表 */
 const closeThread = (): void => {
   currentThread.value = null;
   if (!loaded.private && !loading.private) void loadPrivate(true);
   void restoreListScroll("private");
+  void nextTick(() => {
+    const row = listScrollRef.value?.querySelector<HTMLElement>(
+      `[data-thread-id="${lastThreadId.value}"]`,
+    );
+    row?.focus();
+  });
 };
 
-/** 一次读取四类消息 */
-const markAllRead = async (): Promise<void> => {
-  const userId = user.profile?.userId;
-  if (!userId) return;
-  try {
-    await message.markAllRead(userId);
-    toast.success(t("messages.markAllReadDone"));
-  } catch (cause) {
-    toast.error(cause instanceof Error ? cause.message : String(cause));
-  }
-};
+watch(currentThread, (thread) => emit("conversationChange", Boolean(thread)), { immediate: true });
 
 /** 刷新当前可见的消息分类 */
 const pollVisibleCategory = async (): Promise<void> => {
@@ -389,30 +398,14 @@ watch(
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 flex-col">
-    <header
-      v-if="!currentThread"
-      class="flex shrink-0 items-center justify-between gap-3 border-b border-solid border-outline-variant/30 px-5 py-3"
-    >
-      <h2 class="truncate text-base font-semibold">{{ t("messages.title") }}</h2>
-      <SButton
-        variant="text"
-        size="small"
-        :loading="message.loading"
-        :disabled="message.totalUnread === 0"
-        :title="t('messages.markAllRead')"
-        @click="markAllRead"
-      >
-        <template #icon><IconLucideCheckCheck /></template>
-        {{ t("messages.markAllRead") }}
-      </SButton>
-    </header>
+  <div class="flex h-full min-h-0 flex-col overflow-hidden">
     <PrivateConversation
       v-if="currentThread && user.profile"
       :user="currentThread"
       :current-user-id="user.profile.userId"
       @back="closeThread"
       @navigate="emit('navigate')"
+      @close="emit('close')"
       @sent="loadPrivate(true)"
     />
 
@@ -423,7 +416,6 @@ watch(
         type="segment"
         size="medium"
         round
-        :indicator-animated="!resizing"
         class="mb-3 shrink-0"
         @update:model-value="selectCategory"
         @reselect="refreshSelectedCategory"
@@ -468,11 +460,12 @@ watch(
             <div
               v-for="thread in privateThreads"
               :key="thread.id"
+              :data-thread-id="thread.id"
               role="button"
               tabindex="0"
               class="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-3 outline-none transition-colors duration-200 hover:bg-on-surface/5 focus-visible:ring-2 focus-visible:ring-primary/35"
               @click="openThread(thread)"
-              @keydown.enter="openThread(thread)"
+              @keydown="onThreadRowKeydown($event, thread)"
             >
               <MessageAvatar :user="thread.user" @navigate="emit('navigate')" />
               <div class="min-w-0 flex-1">

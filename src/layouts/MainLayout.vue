@@ -175,7 +175,7 @@ const playerBarInnerClass = computed(() => {
     <!-- 右侧主区域 -->
     <div class="flex-1 flex flex-col min-w-0 min-h-0" :class="mainMarginClass">
       <!-- 顶部导航 -->
-      <header class="h-16 shrink-0 flex items-center px-3">
+      <header class="relative z-50 h-16 shrink-0 flex items-center px-3">
         <NavHeader />
       </header>
 

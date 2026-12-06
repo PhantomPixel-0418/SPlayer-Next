@@ -26,14 +26,11 @@ const MAX_DRAFTS = 50;
 const MAX_HIDDEN_PRIVATE_MESSAGES = 500;
 const MAX_PRIVATE_THREAD_READ_TIMES = 500;
 const MAX_READ_BASELINES = 5;
-const DEFAULT_PANEL_SIZE = { width: 600, height: 620 };
-
 export const useMessageStore = defineStore(
   "message",
   () => {
     const unread = ref<MessageUnreadCounts>({ ...EMPTY_COUNTS });
     const loading = ref(false);
-    const panelSize = reactive({ ...DEFAULT_PANEL_SIZE });
     const sendShortcut = ref<MessageSendShortcut>("ctrlEnter");
     const drafts = ref<Record<string, MessageDraft>>({});
     const hiddenPrivateMessages = ref<Record<string, number>>({});
@@ -47,7 +44,7 @@ export const useMessageStore = defineStore(
     let requestToken = 0;
     let viewState: MessageViewState | null = null;
 
-    /** 请求顶栏消息浮窗打开指定私信 */
+    /** 请求顶栏消息抽屉打开指定私信 */
     const requestPrivateThread = (thread: MessageUser): void => {
       requestedThread.value = { ...thread };
     };
@@ -74,12 +71,6 @@ export const useMessageStore = defineStore(
           .sort(([, left], [, right]) => right.updatedAt - left.updatedAt)
           .slice(0, MAX_READ_BASELINES),
       );
-    };
-
-    /** 更新消息浮窗尺寸 */
-    const setPanelSize = (width: number, height: number): void => {
-      panelSize.width = Math.round(width);
-      panelSize.height = Math.round(height);
     };
 
     /** 更新私信输入框的发送快捷键 */
@@ -274,7 +265,6 @@ export const useMessageStore = defineStore(
     return {
       unread,
       loading,
-      panelSize,
       sendShortcut,
       drafts,
       hiddenPrivateMessages,
@@ -284,7 +274,6 @@ export const useMessageStore = defineStore(
       requestedThread,
       requestPrivateThread,
       consumeRequestedThread,
-      setPanelSize,
       setSendShortcut,
       rememberView,
       restoreView,
@@ -304,7 +293,6 @@ export const useMessageStore = defineStore(
     persist: {
       storage: localStorage,
       pick: [
-        "panelSize",
         "sendShortcut",
         "drafts",
         "hiddenPrivateMessages",

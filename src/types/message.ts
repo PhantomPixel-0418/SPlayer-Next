@@ -50,7 +50,7 @@ export interface PrivateChatMessage {
   image?: MessageImage;
 }
 
-/** 消息浮窗三分钟内可恢复的页面 */
+/** 消息抽屉三分钟内可恢复的页面 */
 export interface MessageViewState {
   category: MessageCategory;
   thread?: MessageUser;
