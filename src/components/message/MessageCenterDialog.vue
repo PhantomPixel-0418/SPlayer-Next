@@ -95,7 +95,7 @@ const listScrollPositions = reactive<Record<MessageCategory, number>>({
 });
 const canScrollToTop = ref(false);
 const MAX_LIST_ITEMS = 300;
-const VISIBLE_POLL_INTERVAL_MS = 10_000;
+const VISIBLE_POLL_INTERVAL_MS = 30_000;
 
 const tabs = computed(() =>
   (["private", "comment", "mention", "notice"] as MessageCategory[]).map((category) => {
@@ -187,13 +187,7 @@ const loadPrivate = async (reset: boolean): Promise<void> => {
     }
     const page = await fetchPrivateThreads(currentUserId, offset, limit);
     if (token !== requestTokens.private || !props.open) return;
-    const pageItems = page.items.map((thread) =>
-      thread.unreadCount > 0 &&
-      message.isPrivateThreadRead(currentUserId, thread.user.userId, thread.lastMessageTime)
-        ? { ...thread, unreadCount: 0 }
-        : thread,
-    );
-    privateThreads.value = reset ? pageItems : mergeById(privateThreads.value, pageItems);
+    privateThreads.value = reset ? page.items : mergeById(privateThreads.value, page.items);
     more.private = page.more && privateThreads.value.length < MAX_LIST_ITEMS;
     loaded.private = true;
     message.markCategoryRead("private", currentUserId);
@@ -264,15 +258,19 @@ const loadCategory = (category: MessageCategory, reset: boolean): Promise<void> 
 const openThread = (thread: PrivateMessageThread): void => {
   saveListScroll("private");
   lastThreadId.value = thread.id;
-  const currentUserId = user.profile?.userId;
-  if (currentUserId) {
-    message.markPrivateThreadRead(currentUserId, thread.user.userId, thread.lastMessageTime);
-    privateThreads.value = privateThreads.value.map((item) =>
-      item.user.userId === thread.user.userId ? { ...item, unreadCount: 0 } : item,
-    );
-  }
-  void loadPrivate(true);
+  privateThreads.value = privateThreads.value.map((item) =>
+    item.user.userId === thread.user.userId ? { ...item, unreadCount: 0 } : item,
+  );
   currentThread.value = { ...thread.user };
+};
+
+/** 会话同步服务器已读后刷新未读数量 */
+const handleThreadRead = (): void => {
+  const currentUserId = user.profile?.userId;
+  if (!currentUserId) return;
+  void message.refreshUnread(currentUserId).catch(() => {
+    // 刷新失败时保留当前未读显示，等待下次轮询
+  });
 };
 
 /** 仅整行聚焦时响应 Enter/Space，避免行内用户按钮冒泡触发 */
@@ -406,6 +404,7 @@ watch(
       @back="closeThread"
       @navigate="emit('navigate')"
       @close="emit('close')"
+      @read="handleThreadRead"
       @sent="loadPrivate(true)"
     />
 

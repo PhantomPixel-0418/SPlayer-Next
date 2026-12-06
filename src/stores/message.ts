@@ -38,8 +38,9 @@ export const useMessageStore = defineStore(
     const readBaselines = ref<Record<string, MessageReadBaseline>>({});
     const serverUnread = ref<MessageUnreadCounts>({ ...EMPTY_COUNTS });
     const requestedThread = shallowRef<MessageUser | null>(null);
+    /** 顶栏总数直接取服务器未读，不扣减本地分类浏览基线 */
     const totalUnread = computed(() =>
-      Object.values(unread.value).reduce((sum, value) => sum + value, 0),
+      Object.values(serverUnread.value).reduce((sum, value) => sum + value, 0),
     );
     let requestToken = 0;
     let viewState: MessageViewState | null = null;
@@ -246,6 +247,7 @@ export const useMessageStore = defineStore(
       try {
         await readAllMessageCategories(userId);
         saveReadBaseline(userId, serverUnread.value);
+        serverUnread.value = { ...EMPTY_COUNTS };
         unread.value = { ...EMPTY_COUNTS };
       } finally {
         loading.value = false;

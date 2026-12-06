@@ -57,6 +57,10 @@ const firstNumber = (...values: unknown[]): number => {
   return 0;
 };
 
+/** 读取多个未读字段中的最大值，兼容接口不同版本的字段位置 */
+const maxNumber = (...values: unknown[]): number =>
+  Math.max(0, ...values.map((value) => firstNumber(value)));
+
 const isMore = (value: unknown): boolean => value === true || value === 1 || value === "true";
 
 const toUser = (value: unknown): MessageUser | undefined => {
@@ -311,6 +315,7 @@ export const normalizePrivateThreads = (
     const raw = asRecord(value);
     if (!raw) return [];
     const user = findOtherUser(raw, currentUserId);
+    const userRecord = asRecord(raw.user);
     const payload = payloadDetails(raw.lastMsg ?? raw.msg);
     const lastMessageTime = firstNumber(raw.lastMsgTime, raw.time, raw.updateTime);
     return [
@@ -319,7 +324,12 @@ export const normalizePrivateThreads = (
         user,
         lastMessage: payload.text,
         lastMessageTime,
-        unreadCount: Math.max(0, firstNumber(raw.newMsgCount, raw.unreadCount)),
+        unreadCount: maxNumber(
+          raw.newMsgCount,
+          userRecord?.newMsgCount,
+          raw.unreadCount,
+          userRecord?.unreadCount,
+        ),
         ...(payload.image ? { lastMessageIsImage: true } : {}),
       },
     ];

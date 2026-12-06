@@ -59,6 +59,18 @@ export const fetchPrivateHistory = async (
   );
 
 /**
+ * 清除指定私信会话的未读状态
+ * @param userId - 对方用户 ID
+ */
+export const readPrivateThread = async (userId: number): Promise<void> => {
+  const body = await neteaseApi.msg_private_read({ userId, timestamp: Date.now() });
+  const payload = body as { code?: number; data?: boolean };
+  if (payload.code !== 200 || payload.data === false) {
+    throw new Error("清除私信未读失败");
+  }
+};
+
+/**
  * 获取回复当前用户的评论
  * @param userId - 当前登录用户 ID
  * @param before - 时间游标

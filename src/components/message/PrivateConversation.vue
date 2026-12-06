@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   fetchPrivateHistory,
+  readPrivateThread,
   revokePrivateMessage,
   sendPrivateImage,
   sendPrivateText,
@@ -33,6 +34,7 @@ const emit = defineEmits<{
   back: [];
   navigate: [];
   close: [];
+  read: [];
   sent: [];
 }>();
 
@@ -79,6 +81,36 @@ const sendShortcutLabel = computed(() =>
 const previewImageUrl = computed(
   () => previewImage.value?.url.replace(/\?param=\d+y\d+$/, "") ?? "",
 );
+let acknowledgedReadTime = 0;
+let readAckPending = false;
+
+/**
+ * 将当前会话的最新消息同步为服务器已读
+ * @param latestTime - 已加载的最新消息时间
+ */
+const acknowledgeRead = async (latestTime: number): Promise<void> => {
+  if (
+    latestTime <= acknowledgedReadTime ||
+    readAckPending ||
+    document.hidden ||
+    !document.hasFocus()
+  ) {
+    return;
+  }
+  const userId = props.user.userId;
+  readAckPending = true;
+  try {
+    await readPrivateThread(userId);
+    if (userId !== props.user.userId) return;
+    acknowledgedReadTime = Math.max(acknowledgedReadTime, latestTime);
+    emit("read");
+  } catch {
+    // 清除失败时保留未读角标，下次刷新重试
+  } finally {
+    readAckPending = false;
+  }
+};
+
 /**
  * 记录当前会话已展示的最新消息
  * @param items - 当前会话消息
@@ -87,6 +119,7 @@ const markLatestMessageRead = (items: PrivateChatMessage[]): void => {
   let latestTime = 0;
   for (const item of items) latestTime = Math.max(latestTime, item.time);
   messageStore.markPrivateThreadRead(props.currentUserId, props.user.userId, latestTime);
+  void acknowledgeRead(latestTime);
 };
 
 const mergeMessages = (
@@ -502,6 +535,7 @@ watch(
   (ids, previousIds) => {
     if (previousIds) messageStore.setDraft(previousIds[0], previousIds[1], draft.value);
     requestToken += 1;
+    acknowledgedReadTime = 0;
     messages.value = [];
     cursor.value = 0;
     more.value = false;

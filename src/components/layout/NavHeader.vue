@@ -29,7 +29,7 @@ const user = useUserStore();
 const messageOpen = ref(false);
 const messageConversationOpen = ref(false);
 const { isBorderless } = useWindowControls();
-const BACKGROUND_MESSAGE_POLL_INTERVAL_MS = 30 * 60 * 1000;
+const BACKGROUND_MESSAGE_POLL_INTERVAL_MS = 30 * 1000;
 const MESSAGE_DRAWER_Z_INDEX = 40;
 
 /** 消息抽屉底部避让播放条，浮动模式含额外留白 */
@@ -104,7 +104,12 @@ const { pause: pauseBackgroundMessagePolling, resume: resumeBackgroundMessagePol
   useIntervalFn(
     () => {
       const userId = user.profile?.userId;
-      if (!userId || (messageOpen.value && documentVisibility.value === "visible")) {
+      if (
+        !userId ||
+        (messageOpen.value &&
+          !messageConversationOpen.value &&
+          documentVisibility.value === "visible")
+      ) {
         return;
       }
       void message.refreshUnread(userId).catch(() => undefined);
@@ -114,10 +119,13 @@ const { pause: pauseBackgroundMessagePolling, resume: resumeBackgroundMessagePol
   );
 
 watch(
-  [() => user.isLoggedIn, messageOpen, documentVisibility],
-  ([loggedIn, open, visibility]) => {
-    if (loggedIn && (!open || visibility !== "visible")) resumeBackgroundMessagePolling();
-    else pauseBackgroundMessagePolling();
+  [() => user.isLoggedIn, messageOpen, messageConversationOpen, documentVisibility],
+  ([loggedIn, open, conversationOpen, visibility]) => {
+    if (loggedIn && (!open || visibility !== "visible" || conversationOpen)) {
+      resumeBackgroundMessagePolling();
+    } else {
+      pauseBackgroundMessagePolling();
+    }
   },
   { immediate: true },
 );

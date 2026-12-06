@@ -38,6 +38,7 @@ import deviceinfo_center_upload from "./deviceinfo_center_upload";
 import pl_count from "./pl_count";
 import msg_private from "./msg_private";
 import msg_private_history from "./msg_private_history";
+import msg_private_read from "./msg_private_read";
 import msg_private_revoke from "./msg_private_revoke";
 import msg_comments from "./msg_comments";
 import msg_forwards from "./msg_forwards";
@@ -161,6 +162,7 @@ export const modules: Record<string, NeteaseModule> = {
   pl_count,
   msg_private,
   msg_private_history,
+  msg_private_read,
   msg_private_revoke,
   msg_comments,
   msg_forwards,

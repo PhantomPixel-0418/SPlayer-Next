@@ -108,6 +108,7 @@ const NON_CACHEABLE: ReadonlySet<string> = new Set([
   "pl_count",
   "msg_private",
   "msg_private_history",
+  "msg_private_read",
   "msg_private_revoke",
   "msg_comments",
   "msg_forwards",
