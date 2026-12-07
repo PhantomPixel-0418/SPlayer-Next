@@ -15,6 +15,21 @@ import {
 
 export const MESSAGE_PAGE_SIZE = 30;
 
+/**
+ * 检查消息系统边界返回的业务码
+ * @param body - 接口响应体
+ * @param message - 失败提示
+ */
+const assertMessageSuccess = (body: unknown, message: string): void => {
+  const payload = body as { code?: number };
+  if (payload.code !== 200) throw new Error(message);
+};
+
+const assertMessageCode = (body: unknown, message: string): void => {
+  const payload = body as { code?: number };
+  if (typeof payload.code === "number" && payload.code !== 200) throw new Error(message);
+};
+
 /** 获取四类消息未读数量 */
 export const fetchMessageUnreadCounts = async (): Promise<MessageUnreadCounts> =>
   normalizeUnreadCounts(await neteaseApi.pl_count());
@@ -29,11 +44,11 @@ export const fetchPrivateThreads = async (
   currentUserId: number,
   offset = 0,
   limit = MESSAGE_PAGE_SIZE,
-): Promise<MessagePage<PrivateMessageThread>> =>
-  normalizePrivateThreads(
-    await neteaseApi.msg_private({ offset, limit, timestamp: Date.now() }),
-    currentUserId,
-  );
+): Promise<MessagePage<PrivateMessageThread>> => {
+  const body = await neteaseApi.msg_private({ offset, limit, timestamp: Date.now() });
+  assertMessageCode(body, "获取私信列表失败");
+  return normalizePrivateThreads(body, currentUserId);
+};
 
 /**
  * 获取与指定用户的私信历史
@@ -120,7 +135,8 @@ export const fetchNoticeMessages = async (
  * @param text - 私信正文
  */
 export const sendPrivateText = async (userId: number, text: string): Promise<void> => {
-  await neteaseApi.send_text({ user_ids: userId, msg: text, timestamp: Date.now() });
+  const body = await neteaseApi.send_text({ user_ids: userId, msg: text, timestamp: Date.now() });
+  assertMessageSuccess(body, "发送私信失败");
 };
 
 /** 私信图片上传参数 */
@@ -141,7 +157,7 @@ export const sendPrivateImage = async (
   userId: number,
   image: PrivateImageUpload,
 ): Promise<void> => {
-  await neteaseApi.send_image({
+  const body = await neteaseApi.send_image({
     user_ids: userId,
     name: image.name,
     mime_type: image.mimeType,
@@ -150,6 +166,7 @@ export const sendPrivateImage = async (
     height: image.height,
     timestamp: Date.now(),
   });
+  assertMessageSuccess(body, "发送私信图片失败");
 };
 
 /**
@@ -157,7 +174,8 @@ export const sendPrivateImage = async (
  * @param messageId - 私信 ID
  */
 export const revokePrivateMessage = async (messageId: string): Promise<void> => {
-  await neteaseApi.msg_private_revoke({ id: messageId, timestamp: Date.now() });
+  const body = await neteaseApi.msg_private_revoke({ id: messageId, timestamp: Date.now() });
+  assertMessageSuccess(body, "撤回私信失败");
 };
 
 /**
@@ -165,16 +183,44 @@ export const revokePrivateMessage = async (messageId: string): Promise<void> => 
  * @param userId - 当前登录用户 ID
  */
 export const readAllMessageCategories = async (userId: number): Promise<void> => {
+  const readMessageCategory = async (request: Promise<unknown>): Promise<void> => {
+    assertMessageCode(await request, "读取消息分类失败");
+  };
+  const clearPrivateUnread = async (): Promise<void> => {
+    let offset = 0;
+    const reads: Promise<void>[] = [];
+    for (;;) {
+      const page = await fetchPrivateThreads(userId, offset, MESSAGE_PAGE_SIZE);
+      for (const thread of page.items) {
+        if (thread.unreadCount > 0) reads.push(readPrivateThread(thread.user.userId));
+      }
+      offset += page.items.length;
+      if (!page.more || page.items.length === 0 || offset >= 1000) break;
+    }
+    const results = await Promise.allSettled(reads);
+    const rejected = results.find((result) => result.status === "rejected");
+    if (rejected?.status === "rejected") throw rejected.reason;
+  };
   const tasks = [
-    neteaseApi.msg_private({ limit: MESSAGE_PAGE_SIZE, offset: 0, timestamp: Date.now() }),
-    neteaseApi.msg_comments({
-      uid: userId,
-      limit: MESSAGE_PAGE_SIZE,
-      before: -1,
-      timestamp: Date.now(),
-    }),
-    neteaseApi.msg_forwards({ limit: MESSAGE_PAGE_SIZE, offset: 0, timestamp: Date.now() }),
-    neteaseApi.msg_notices({ limit: MESSAGE_PAGE_SIZE, lasttime: -1, timestamp: Date.now() }),
+    clearPrivateUnread(),
+    readMessageCategory(
+      neteaseApi.msg_comments({
+        uid: userId,
+        limit: MESSAGE_PAGE_SIZE,
+        before: -1,
+        timestamp: Date.now(),
+      }),
+    ),
+    readMessageCategory(
+      neteaseApi.msg_forwards({ limit: MESSAGE_PAGE_SIZE, offset: 0, timestamp: Date.now() }),
+    ),
+    readMessageCategory(
+      neteaseApi.msg_notices({
+        limit: MESSAGE_PAGE_SIZE,
+        lasttime: -1,
+        timestamp: Date.now(),
+      }),
+    ),
   ];
   const results = await Promise.allSettled(tasks);
   const rejected = results.find((result) => result.status === "rejected");

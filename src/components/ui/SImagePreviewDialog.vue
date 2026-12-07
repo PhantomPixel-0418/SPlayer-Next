@@ -108,7 +108,7 @@ useEventListener(window, "keydown", (event) => {
         <SButton
           variant="ghost"
           circle
-          class="absolute left-4 bg-black/40! text-white! shadow-lg backdrop-blur-sm transition-opacity duration-200 hover:bg-black/60!"
+          class="absolute left-4 bg-black/40! text-white! shadow-lg backdrop-blur-sm transition-opacity duration-200 hover:bg-black/60! focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-white/70"
           :class="
             navigationSide === 'left'
               ? 'pointer-events-auto opacity-100'
@@ -123,7 +123,7 @@ useEventListener(window, "keydown", (event) => {
         <SButton
           variant="ghost"
           circle
-          class="absolute right-4 bg-black/40! text-white! shadow-lg backdrop-blur-sm transition-opacity duration-200 hover:bg-black/60!"
+          class="absolute right-4 bg-black/40! text-white! shadow-lg backdrop-blur-sm transition-opacity duration-200 hover:bg-black/60! focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-white/70"
           :class="
             navigationSide === 'right'
               ? 'pointer-events-auto opacity-100'

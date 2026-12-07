@@ -10,10 +10,13 @@ const props = withDefaults(
     alignOffset?: number;
     /** 菜单打开和关闭时保留触发元素的焦点 */
     preserveFocus?: boolean;
+    /** 是否禁用菜单，仅渲染触发内容 */
+    disabled?: boolean;
   }>(),
   {
     alignOffset: 0,
     preserveFocus: false,
+    disabled: false,
   },
 );
 
@@ -24,6 +27,12 @@ const emit = defineEmits<{
 }>();
 
 const { zIndex, onOpenChange } = usePopupZIndex();
+const keyboardOpen = ref(false);
+
+/** 区分键盘与鼠标触发的菜单，键盘打开时允许菜单接管焦点 */
+const handleTriggerContextMenu = (event: MouseEvent): void => {
+  keyboardOpen.value = event.button !== 2;
+};
 
 /** 显示的项 */
 const visibleItems = computed(() =>
@@ -48,7 +57,7 @@ const handleSelect = (item: DropdownMenuItem): void => {
  * @param event - 菜单自动聚焦事件
  */
 const handleOpenAutoFocus = (event: Event): void => {
-  if (props.preserveFocus) event.preventDefault();
+  if (props.preserveFocus && !keyboardOpen.value) event.preventDefault();
 };
 
 /**
@@ -56,7 +65,8 @@ const handleOpenAutoFocus = (event: Event): void => {
  * @param event - 菜单自动聚焦事件
  */
 const handleCloseAutoFocus = (event: Event): void => {
-  if (props.preserveFocus) event.preventDefault();
+  if (props.preserveFocus && !keyboardOpen.value) event.preventDefault();
+  keyboardOpen.value = false;
   emit("closed");
 };
 
@@ -70,8 +80,11 @@ const menuItemClass =
 </script>
 
 <template>
-  <ContextMenuRoot @update:open="onOpenChange">
-    <ContextMenuTrigger as="div" class="contents">
+  <div v-if="disabled" class="contents">
+    <slot />
+  </div>
+  <ContextMenuRoot v-else @update:open="onOpenChange">
+    <ContextMenuTrigger as="div" class="contents" @contextmenu="handleTriggerContextMenu">
       <slot />
     </ContextMenuTrigger>
 

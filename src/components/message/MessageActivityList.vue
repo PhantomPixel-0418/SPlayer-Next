@@ -19,6 +19,28 @@ const emit = defineEmits<{
 
 const { t, locale } = useI18n();
 
+/** 超过该长度的评论与详情提供展开入口 */
+const LONG_TEXT_LENGTH = 80;
+
+const expandedIds = ref(new Set<string>());
+
+/** 切换消息展开状态 */
+const toggleExpanded = (id: string): void => {
+  const next = new Set(expandedIds.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  expandedIds.value = next;
+};
+
+const isExpanded = (id: string): boolean => expandedIds.value.has(id);
+
+const isLongText = (value?: string): boolean =>
+  typeof value === "string" && value.length > LONG_TEXT_LENGTH;
+
+const canExpand = (item: ActivityMessage): boolean =>
+  (isLongText(item.text) && (item.kind === "commentReply" || item.kind === "likedComment")) ||
+  isLongText(item.detail);
+
 /** 在系统浏览器打开网易云用户主页 */
 const openUser = (userId?: number): void => {
   if (!userId) return;
@@ -83,19 +105,33 @@ const openUser = (userId?: number): void => {
           v-if="item.text"
           :class="[
             'mt-1 min-w-0 text-sm leading-6',
-            item.kind === 'commentReply' || item.kind === 'likedComment'
-              ? 'truncate'
-              : 'whitespace-pre-wrap break-words',
+            isExpanded(item.id)
+              ? 'whitespace-pre-wrap break-words'
+              : item.kind === 'commentReply' || item.kind === 'likedComment'
+                ? 'line-clamp-2'
+                : 'whitespace-pre-wrap break-words',
           ]"
         >
           {{ item.text }}
         </p>
         <p
           v-if="item.detail"
-          class="mt-2 truncate rounded-lg bg-on-surface/5 px-3 py-2 text-xs leading-5 text-on-surface-variant"
+          :class="[
+            'mt-2 rounded-lg bg-on-surface/5 px-3 py-2 text-xs leading-5 text-on-surface-variant',
+            isExpanded(item.id) ? 'whitespace-pre-wrap break-words' : 'line-clamp-3',
+          ]"
         >
           {{ item.detail }}
         </p>
+        <button
+          v-if="canExpand(item)"
+          type="button"
+          class="mt-1 border-0 bg-transparent p-0 text-xs text-primary hover:underline"
+          :aria-expanded="isExpanded(item.id)"
+          @click="toggleExpanded(item.id)"
+        >
+          {{ isExpanded(item.id) ? t("messages.collapse") : t("messages.expand") }}
+        </button>
         <div
           v-if="item.resource"
           class="mt-2 flex items-center gap-2.5 rounded-lg border border-solid border-outline-variant/25 bg-on-surface/4 p-2.5"

@@ -441,6 +441,8 @@
     "unsupportedImage": "Only JPEG, PNG, WebP, or GIF images are supported",
     "imageTooLarge": "Images must not exceed 10 MB",
     "characterCount": "{current} / {max} characters",
+    "expand": "Show full message",
+    "collapse": "Collapse message",
     "copy": "Copy",
     "delete": "Delete",
     "revoke": "Recall",

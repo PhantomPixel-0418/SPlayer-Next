@@ -88,12 +88,19 @@ const onMenuSelect = (key: string): void => {
 
 watch(
   () => user.profile?.userId,
-  (userId) => {
+  (userId, previousUserId) => {
+    if (previousUserId && userId !== previousUserId) {
+      messageOpen.value = false;
+      messageConversationOpen.value = false;
+      message.clear();
+    }
     if (!userId) {
       messageOpen.value = false;
+      messageConversationOpen.value = false;
       message.clear();
       return;
     }
+    message.setActiveAccount(userId);
     void message.refreshUnread(userId).catch(() => undefined);
   },
   { immediate: true },
@@ -136,11 +143,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex items-center flex-1 h-full app-drag-region">
+  <div class="app-drag-region flex h-full min-w-0 flex-1 items-center justify-between">
     <!-- 左侧 -->
-    <div class="flex items-center gap-3 shrink-0">
+    <div class="flex min-w-0 shrink-0 items-center gap-2 sm:gap-3">
       <SButton
-        class="app-no-drag"
+        class="app-no-drag shrink-0"
         variant="tertiary"
         circle
         :size="40"
@@ -150,7 +157,7 @@ onBeforeUnmount(() => {
         <template #icon><IconLucideChevronLeft /></template>
       </SButton>
       <SButton
-        class="app-no-drag"
+        class="app-no-drag shrink-0"
         variant="tertiary"
         circle
         :size="40"
@@ -162,7 +169,7 @@ onBeforeUnmount(() => {
       <NavSearch />
       <SButton
         v-if="update.hasUpdate"
-        class="app-no-drag"
+        class="app-no-drag lt-md:hidden shrink-0"
         variant="tertiary"
         circle
         :size="40"
@@ -174,9 +181,9 @@ onBeforeUnmount(() => {
       </SButton>
     </div>
     <!-- 中间 -->
-    <div class="flex-1 h-full" />
+    <div class="h-full min-w-4 flex-1" />
     <!-- 右侧 -->
-    <div class="flex items-center gap-3 shrink-0">
+    <div class="flex shrink-0 items-center gap-2 sm:gap-3">
       <NavUser />
       <SDrawer
         v-if="user.isLoggedIn"
@@ -194,7 +201,7 @@ onBeforeUnmount(() => {
       >
         <template #trigger>
           <SButton
-            class="app-no-drag relative"
+            class="app-no-drag relative shrink-0"
             :type="messageOpen ? 'primary' : 'default'"
             variant="tertiary"
             circle

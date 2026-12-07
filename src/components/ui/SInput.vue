@@ -36,6 +36,8 @@ export interface SInputProps {
   updateOn?: "input" | "blur";
   /** 追加到文本编辑菜单末尾的自定义项目 */
   contextMenuItems?: DropdownMenuItem[];
+  /** 是否启用内置文本编辑菜单 */
+  contextMenu?: boolean;
 }
 
 const props = withDefaults(defineProps<SInputProps>(), {
@@ -51,6 +53,7 @@ const props = withDefaults(defineProps<SInputProps>(), {
   size: "medium",
   status: "default",
   updateOn: "input",
+  contextMenu: true,
 });
 
 const isTextarea = computed(() => props.type === "textarea");
@@ -105,9 +108,7 @@ let selectionRestoreFrame: number | undefined;
 const selectedText = computed(() =>
   editValue.value.slice(editSelection.value.start, editSelection.value.end),
 );
-const canEdit = computed(
-  () => !!editTarget.value && !editTarget.value.disabled && !editTarget.value.readOnly,
-);
+const canEdit = computed(() => !!editTarget.value && !props.disabled && !props.readonly);
 const contextMenuItems = computed<DropdownMenuItem[]>(() => [
   {
     key: "cut",
@@ -194,7 +195,7 @@ const handleContextMenu = (event: MouseEvent): void => {
     selectionRestoreFrame = undefined;
   }
   isContextMenuActive = true;
-  restoreSelectionAfterClose = false;
+  restoreSelectionAfterClose = event.button !== 2;
   editTarget.value = target;
   editValue.value = target.value;
   try {
@@ -206,6 +207,36 @@ const handleContextMenu = (event: MouseEvent): void => {
     editSelection.value = { start: target.value.length, end: target.value.length };
   }
 };
+
+/** 启用内置菜单时阻止事件继续冒泡 */
+const handleContextMenuBubble = (event: MouseEvent): void => {
+  if (props.contextMenu) event.stopPropagation();
+};
+
+interface EditSnapshot {
+  target: EditableElement;
+  value: string;
+  start: number;
+  end: number;
+}
+
+const captureEditSnapshot = (): EditSnapshot | null => {
+  const target = editTarget.value;
+  if (!target) return null;
+  return {
+    target,
+    value: editValue.value,
+    start: editSelection.value.start,
+    end: editSelection.value.end,
+  };
+};
+
+const isEditSnapshotCurrent = (snapshot: EditSnapshot | null): boolean =>
+  !!snapshot &&
+  snapshot.target === editTarget.value &&
+  snapshot.value === editValue.value &&
+  snapshot.start === editSelection.value.start &&
+  snapshot.end === editSelection.value.end;
 
 const restoreSelection = (): void => {
   const target = editTarget.value;
@@ -237,14 +268,16 @@ const handleContextMenuClosed = (): void => {
 
 const replaceSelection = (replacement: string, restoreFocus = true): string | undefined => {
   const target = editTarget.value;
-  if (!target || !canEdit.value) return undefined;
-  const { start, end } = editSelection.value;
+  if (!target || !target.isConnected || !canEdit.value) return undefined;
+  const liveValue = target.value;
+  const start = Math.min(editSelection.value.start, liveValue.length);
+  const end = Math.min(editSelection.value.end, liveValue.length);
   const available =
     props.maxlength === undefined
       ? replacement.length
-      : Math.max(0, props.maxlength - (editValue.value.length - (end - start)));
+      : Math.max(0, props.maxlength - (liveValue.length - (end - start)));
   const inserted = replacement.slice(0, available);
-  target.value = `${editValue.value.slice(0, start)}${inserted}${editValue.value.slice(end)}`;
+  target.value = `${liveValue.slice(0, start)}${inserted}${liveValue.slice(end)}`;
   target.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
   editValue.value = target.value;
   const caret = Math.min(target.value.length, start + inserted.length);
@@ -267,9 +300,12 @@ const copySelection = async (notify = true): Promise<boolean> => {
 
 const paste = async (restoreFocus = true): Promise<string | undefined> => {
   if (!canEdit.value) return undefined;
+  const snapshot = captureEditSnapshot();
   if (!restoreFocus) restoreSelectionAfterClose = false;
   try {
-    return replaceSelection(await navigator.clipboard.readText(), restoreFocus);
+    const text = await navigator.clipboard.readText();
+    if (!isEditSnapshotCurrent(snapshot)) return undefined;
+    return replaceSelection(text, restoreFocus);
   } catch {
     toast.error(t("inputMenu.pasteFailed"));
     return undefined;
@@ -288,7 +324,11 @@ const handleContextMenuSelect = async (key: string): Promise<void> => {
     restoreSelectionAfterClose = true;
   }
   if (key === "cut") {
-    if (await copySelection(false)) replaceSelection("");
+    const snapshot = captureEditSnapshot();
+    if (!snapshot) return;
+    if (!(await copySelection(false))) return;
+    if (!isEditSnapshotCurrent(snapshot)) return;
+    replaceSelection("");
   } else if (key === "copy") {
     await copySelection();
   } else if (key === "paste") {
@@ -326,9 +366,10 @@ onBeforeUnmount(() => {
   >
     <!-- 多行 -->
     <template v-if="isTextarea">
-      <div class="contents" @contextmenu.stop>
+      <div class="contents" @contextmenu="handleContextMenuBubble">
         <SContextMenu
           :items="contextMenuItems"
+          :disabled="!contextMenu"
           preserve-focus
           @closed="handleContextMenuClosed"
           @select="handleContextMenuSelect"
@@ -367,9 +408,10 @@ onBeforeUnmount(() => {
       <!-- 前置插槽 -->
       <slot name="prefix" />
 
-      <div class="contents" @contextmenu.stop>
+      <div class="contents" @contextmenu="handleContextMenuBubble">
         <SContextMenu
           :items="contextMenuItems"
+          :disabled="!contextMenu"
           preserve-focus
           @closed="handleContextMenuClosed"
           @select="handleContextMenuSelect"

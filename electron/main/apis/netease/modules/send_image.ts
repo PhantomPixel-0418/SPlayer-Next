@@ -31,7 +31,7 @@ const send_image: NeteaseModule = async (query, request) => {
     "/api/nos/token/alloc",
     {
       bucket: IMAGE_BUCKET,
-      ext: "jpg",
+      ext,
       filename: String(query.name || `message.${ext}`),
       local: false,
       nos_product: 0,

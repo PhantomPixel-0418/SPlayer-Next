@@ -240,7 +240,10 @@ const payloadDetails = (
     nestedMessage,
     payload,
   );
+  const directText =
+    Number(payload.type) === 1 && typeof payload.msg === "string" ? payload.msg.trim() : "";
   const text = firstString(
+    directText,
     nestedMessage?.msg,
     nestedMessage?.text,
     nestedMessage?.message,

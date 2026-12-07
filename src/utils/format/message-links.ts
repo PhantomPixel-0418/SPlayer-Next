@@ -2,6 +2,38 @@ export type MessageTextPart = { type: "text"; value: string } | { type: "link"; 
 
 const MESSAGE_URL_PATTERN = /https?:\/\/[^\s<>"']+/giu;
 const TRAILING_PUNCTUATION_PATTERN = /[\]),.!?;:，。！？；：、）】》}”’…]+$/u;
+const CLOSING_BRACKET_OPENERS: Record<string, string> = {
+  ")": "(",
+  "]": "[",
+  "}": "{",
+};
+
+const isPairedClosingBracket = (value: string, bracket: string): boolean => {
+  const opener = CLOSING_BRACKET_OPENERS[bracket];
+  if (!opener) return false;
+  let depth = 0;
+  for (const char of value) {
+    if (char === opener) depth += 1;
+    else if (char === bracket) depth -= 1;
+  }
+  return depth >= 0;
+};
+
+/**
+ * 去掉链接末尾标点，但保留与链接内左括号配对的右括号
+ * @param value - 候选链接
+ * @returns 清理后的链接
+ */
+const trimTrailingPunctuation = (value: string): string => {
+  let end = value.length;
+  while (end > 0) {
+    const trailing = value[end - 1];
+    if (!TRAILING_PUNCTUATION_PATTERN.test(trailing)) break;
+    if (isPairedClosingBracket(value.slice(0, end), trailing)) break;
+    end -= 1;
+  }
+  return value.slice(0, end);
+};
 
 /**
  * 将私信正文拆分为普通文本与 HTTP(S) 链接
@@ -23,7 +55,7 @@ export const splitMessageLinks = (text: string): MessageTextPart[] => {
     const start = match.index;
     if (start === undefined) continue;
     const candidate = match[0];
-    const url = candidate.replace(TRAILING_PUNCTUATION_PATTERN, "");
+    const url = trimTrailingPunctuation(candidate);
     if (!url) continue;
 
     pushText(text.slice(cursor, start));

@@ -1,5 +1,6 @@
 import { app, clipboard, ClipboardItem, dialog, ipcMain, nativeImage, shell } from "electron";
-import { mkdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, stat, unlink, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { join, basename, extname } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Track } from "@shared/types/player";
@@ -27,6 +28,11 @@ const sanitizeFileName = (fileName: string): string =>
   basename(fileName)
     .replace(/[\\/:*?"<>|]/g, " ")
     .trim();
+
+/** 消息图片下载上限 10 MiB */
+const MAX_REMOTE_IMAGE_BYTES = 10 * 1024 * 1024;
+/** 预览文件保留时间，给外部查看器留出读取窗口 */
+const IMAGE_PREVIEW_RETENTION_MS = 5 * 60_000;
 
 /**
  * 注册系统相关的 IPC 事件
@@ -121,11 +127,18 @@ export const registerSystemIpc = (): void => {
 
   // 把封面图 URL 拉成字节回渲染层
   // 用于 canvas 取色等需要绕过跨域 tainted 的场景；限定 image/* 响应
-  ipcMain.handle("system:fetchRemoteBytes", async (_event, url: string) => {
+  ipcMain.handle("system:fetchRemoteBytes", async (_event, url: string, maxBytes?: number) => {
     if (typeof url !== "string" || !/^https?:\/\//i.test(url)) {
       return { success: false, error: "无效的 URL" };
     }
-    const buf = await fetchBytes(url, { requireImage: true });
+    const limit =
+      typeof maxBytes === "number" && Number.isFinite(maxBytes)
+        ? Math.min(Math.max(Math.trunc(maxBytes), 1), MAX_REMOTE_IMAGE_BYTES)
+        : undefined;
+    const buf = await fetchBytes(url, {
+      requireImage: true,
+      ...(limit === undefined ? {} : { maxBytes: limit }),
+    });
     return { success: true, data: buf };
   });
 
@@ -136,9 +149,12 @@ export const registerSystemIpc = (): void => {
       const extension = /^\.(?:jpe?g|png|webp|gif|bmp)$/.test(sourceExt) ? sourceExt : ".png";
       const dir = join(app.getPath("temp"), "SPlayer-Next", "image-preview");
       await mkdir(dir, { recursive: true });
-      const target = join(dir, `preview${extension}`);
+      const target = join(dir, `preview-${randomUUID()}${extension}`);
       await writeFile(target, Buffer.from(data));
       const error = await shell.openPath(target);
+      setTimeout(() => {
+        void unlink(target).catch(() => undefined);
+      }, IMAGE_PREVIEW_RETENTION_MS);
       return error ? { success: false, error } : { success: true };
     } catch (error) {
       systemLog.error("[system] openImage failed", error);

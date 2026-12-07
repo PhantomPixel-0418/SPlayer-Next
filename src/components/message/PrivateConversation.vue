@@ -66,6 +66,7 @@ const selectedImage = shallowRef<{
 } | null>(null);
 const previewImage = shallowRef<MessageImage | null>(null);
 let requestToken = 0;
+let sendGeneration = 0;
 const MAX_MESSAGES = 300;
 const RECENT_MESSAGE_LIMIT = 30;
 const MAX_MESSAGE_CHARS = 200;
@@ -82,32 +83,37 @@ const previewImageUrl = computed(
   () => previewImage.value?.url.replace(/\?param=\d+y\d+$/, "") ?? "",
 );
 let acknowledgedReadTime = 0;
-let readAckPending = false;
+const readAckPending = new Set<string>();
+let imageSelectionToken = 0;
+let componentAlive = true;
 
 /**
  * 将当前会话的最新消息同步为服务器已读
  * @param latestTime - 已加载的最新消息时间
  */
 const acknowledgeRead = async (latestTime: number): Promise<void> => {
+  const accountId = props.currentUserId;
+  const peerId = props.user.userId;
+  const key = `${accountId}:${peerId}`;
   if (
     latestTime <= acknowledgedReadTime ||
-    readAckPending ||
+    readAckPending.has(key) ||
     document.hidden ||
     !document.hasFocus()
   ) {
     return;
   }
-  const userId = props.user.userId;
-  readAckPending = true;
+  readAckPending.add(key);
   try {
-    await readPrivateThread(userId);
-    if (userId !== props.user.userId) return;
+    await readPrivateThread(peerId);
+    if (accountId !== props.currentUserId || peerId !== props.user.userId) return;
     acknowledgedReadTime = Math.max(acknowledgedReadTime, latestTime);
+    messageStore.clearCategoryBaseline("private", accountId);
     emit("read");
   } catch {
     // 清除失败时保留未读角标，下次刷新重试
   } finally {
-    readAckPending = false;
+    readAckPending.delete(key);
   }
 };
 
@@ -255,15 +261,22 @@ const selectImage = async (event: Event): Promise<void> => {
     toast.error(t("messages.imageTooLarge"));
     return;
   }
+  const selectionToken = ++imageSelectionToken;
   try {
     const bitmap = await createImageBitmap(file);
+    if (selectionToken !== imageSelectionToken || !componentAlive) {
+      bitmap.close();
+      return;
+    }
     const width = bitmap.width;
     const height = bitmap.height;
     bitmap.close();
     clearSelectedImage();
     selectedImage.value = { file, previewUrl: URL.createObjectURL(file), width, height };
   } catch {
-    toast.error(t("messages.unsupportedImage"));
+    if (selectionToken === imageSelectionToken && componentAlive) {
+      toast.error(t("messages.unsupportedImage"));
+    }
   }
 };
 
@@ -274,6 +287,8 @@ const selectImage = async (event: Event): Promise<void> => {
  */
 const loadConversation = async (reset: boolean, showLoading = true): Promise<void> => {
   const token = ++requestToken;
+  const accountId = props.currentUserId;
+  const peerId = props.user.userId;
   const container = scrollRef.value;
   const previousHeight = container?.scrollHeight ?? 0;
   if (reset) {
@@ -292,15 +307,16 @@ const loadConversation = async (reset: boolean, showLoading = true): Promise<voi
       more.value = false;
       return;
     }
-    const page = await fetchPrivateHistory(
-      props.user.userId,
-      props.currentUserId,
-      reset ? 0 : cursor.value,
-      limit,
-    );
-    if (token !== requestToken) return;
+    const page = await fetchPrivateHistory(peerId, accountId, reset ? 0 : cursor.value, limit);
+    if (
+      token !== requestToken ||
+      accountId !== props.currentUserId ||
+      peerId !== props.user.userId
+    ) {
+      return;
+    }
     const pageItems = page.items.filter(
-      (item) => !messageStore.isPrivateMessageHidden(props.currentUserId, item.id),
+      (item) => !messageStore.isPrivateMessageHidden(accountId, item.id),
     );
     if (reset) {
       messages.value = pageItems;
@@ -332,16 +348,21 @@ const refreshConversation = async (): Promise<void> => {
   if (refreshing.value || loading.value || loadingMore.value || sending.value || document.hidden) {
     return;
   }
+  const token = requestToken;
+  const accountId = props.currentUserId;
+  const peerId = props.user.userId;
   refreshing.value = true;
   try {
-    const page = await fetchPrivateHistory(
-      props.user.userId,
-      props.currentUserId,
-      0,
-      RECENT_MESSAGE_LIMIT,
-    );
+    const page = await fetchPrivateHistory(peerId, accountId, 0, RECENT_MESSAGE_LIMIT);
+    if (
+      token !== requestToken ||
+      accountId !== props.currentUserId ||
+      peerId !== props.user.userId
+    ) {
+      return;
+    }
     const latest = page.items.filter(
-      (item) => !messageStore.isPrivateMessageHidden(props.currentUserId, item.id),
+      (item) => !messageStore.isPrivateMessageHidden(accountId, item.id),
     );
     const earliestTime = latest[0]?.time;
     const older =
@@ -394,32 +415,42 @@ watch(
 
 /** 发送当前私信草稿或待发送图片 */
 const send = async (): Promise<void> => {
-  const text = draft.value.trim();
+  const accountId = props.currentUserId;
+  const peerId = props.user.userId;
+  const draftAtSend = draft.value;
+  const text = draftAtSend.trim();
   const image = selectedImage.value;
   if ((!text && !image) || sending.value) return;
+  const sendToken = ++sendGeneration;
   sending.value = true;
+  requestToken += 1;
+  loading.value = false;
+  loadingMore.value = false;
   try {
     if (image) {
-      await sendPrivateImage(props.user.userId, {
+      await sendPrivateImage(peerId, {
         name: image.file.name,
         mimeType: image.file.type,
         bytes: new Uint8Array(await image.file.arrayBuffer()),
         width: image.width,
         height: image.height,
       });
-      if (text) await sendPrivateText(props.user.userId, text);
-    } else {
-      await sendPrivateText(props.user.userId, text);
+      if (selectedImage.value === image) clearSelectedImage();
     }
-    draft.value = "";
-    messageStore.setDraft(props.currentUserId, props.user.userId, "");
-    clearSelectedImage();
+    if (text) await sendPrivateText(peerId, text);
+    if (messageStore.getDraft(accountId, peerId) === draftAtSend) {
+      messageStore.setDraft(accountId, peerId, "");
+    }
+    const sameConversation = accountId === props.currentUserId && peerId === props.user.userId;
+    if (sameConversation && draft.value === draftAtSend) draft.value = "";
+    if (!sameConversation) return;
     emit("sent");
     await loadConversation(true, false);
   } catch (cause) {
+    if (sendToken !== sendGeneration) return;
     toast.error(cause instanceof Error ? cause.message : String(cause));
   } finally {
-    sending.value = false;
+    if (sendToken === sendGeneration) sending.value = false;
   }
 };
 
@@ -534,7 +565,10 @@ watch(
   () => [props.currentUserId, props.user.userId] as const,
   (ids, previousIds) => {
     if (previousIds) messageStore.setDraft(previousIds[0], previousIds[1], draft.value);
+    sendGeneration += 1;
+    sending.value = false;
     requestToken += 1;
+    imageSelectionToken += 1;
     acknowledgedReadTime = 0;
     messages.value = [];
     cursor.value = 0;
@@ -547,6 +581,9 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  componentAlive = false;
+  imageSelectionToken += 1;
+  sendGeneration += 1;
   document.removeEventListener("pointerdown", clearMessageTextSelection, true);
   pauseConversationPolling();
   requestToken += 1;
@@ -778,6 +815,7 @@ onBeforeUnmount(() => {
       <div class="relative" @keydown="handleComposerKeydown">
         <SInput
           ref="inputRef"
+          :key="`${currentUserId}-${user.userId}`"
           v-model="draft"
           type="textarea"
           :rows="2"

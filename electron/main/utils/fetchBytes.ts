@@ -20,12 +20,13 @@ const MAX_BYTES = 5 * 1024 * 1024;
  * @param url 目标 URL
  * @param options.timeoutMs 总超时（包含读 body）
  * @param options.requireImage 要求响应为 image/* 类型，否则丢弃（封面代理场景防 SSRF 外带）
+ * @param options.maxBytes 最大读取字节数，默认 5 MiB
  */
 export const fetchBytes = async (
   url: string,
-  options: { timeoutMs?: number; requireImage?: boolean } = {},
+  options: { timeoutMs?: number; requireImage?: boolean; maxBytes?: number } = {},
 ): Promise<Buffer | null> => {
-  const { timeoutMs = DEFAULT_TIMEOUT_MS, requireImage = false } = options;
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, requireImage = false, maxBytes = MAX_BYTES } = options;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -40,11 +41,11 @@ export const fetchBytes = async (
       if (!acceptable) return null;
     }
 
-    // Content-Length 优先：超 MAX_BYTES 直接拒绝，不开始读
+    // Content-Length 优先：超上限直接拒绝，不开始读
     const contentLength = Number(res.headers.get("content-length") ?? "");
-    if (Number.isFinite(contentLength) && contentLength > MAX_BYTES) return null;
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) return null;
 
-    // 流式读取，累计超 MAX_BYTES 时 abort 释放底层 socket
+    // 流式读取，累计超上限时 abort 释放底层 socket
     const chunks: Uint8Array[] = [];
     let total = 0;
     const reader = res.body.getReader();
@@ -52,7 +53,7 @@ export const fetchBytes = async (
       const { done, value } = await reader.read();
       if (done) break;
       total += value.length;
-      if (total > MAX_BYTES) {
+      if (total > maxBytes) {
         controller.abort();
         return null;
       }

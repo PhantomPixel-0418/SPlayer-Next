@@ -43,7 +43,7 @@ export const useImageActions = () => {
   };
 
   const fetchImage = async (url: string): Promise<ArrayBuffer> => {
-    const result = await window.api.system.fetchRemoteBytes(url);
+    const result = await window.api.system.fetchRemoteBytes(url, 10 * 1024 * 1024);
     if (!result.success || !result.data) throw new Error(t("imageMenu.loadFailed"));
     return Uint8Array.from(new Uint8Array(result.data)).buffer;
   };

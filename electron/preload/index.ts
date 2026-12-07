@@ -286,7 +286,8 @@ const api = {
     // 获取系统已安装字体
     listFonts: () => ipcRenderer.invoke("system:listFonts"),
     // 拉远端字节回渲染层
-    fetchRemoteBytes: (url: string) => ipcRenderer.invoke("system:fetchRemoteBytes", url),
+    fetchRemoteBytes: (url: string, maxBytes?: number) =>
+      ipcRenderer.invoke("system:fetchRemoteBytes", url, maxBytes),
     // 使用系统图片查看器打开图片
     openImage: (data: ArrayBuffer, fileName: string) =>
       ipcRenderer.invoke("system:openImage", data, fileName),

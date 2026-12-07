@@ -441,6 +441,8 @@
     "unsupportedImage": "仅支持 JPEG、PNG、WebP 或 GIF 图片",
     "imageTooLarge": "图片不能超过 10 MB",
     "characterCount": "已输入 {current} / {max} 个字符",
+    "expand": "展开完整内容",
+    "collapse": "收起内容",
     "copy": "复制",
     "delete": "删除",
     "revoke": "撤回",

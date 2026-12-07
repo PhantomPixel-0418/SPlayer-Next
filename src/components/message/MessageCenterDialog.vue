@@ -25,6 +25,7 @@ const emit = defineEmits<{
 }>();
 
 type ActivityCategory = Exclude<MessageCategory, "private">;
+type LoadMode = "reset" | "append" | "refresh";
 
 const { t, locale } = useI18n();
 const user = useUserStore();
@@ -87,6 +88,9 @@ const requestTokens = reactive<Record<MessageCategory, number>>({
 });
 const listScrollRef = ref<HTMLElement | null>(null);
 const lastThreadId = ref("");
+const viewAccountId = ref<number | null>(null);
+let consumedPrivateOffset = 0;
+let consumedMentionOffset = 0;
 const listScrollPositions = reactive<Record<MessageCategory, number>>({
   private: 0,
   comment: 0,
@@ -110,6 +114,17 @@ const tabs = computed(() =>
 const mergeById = <T extends { id: string }>(current: T[], next: T[]): T[] => {
   const seen = new Set(current.map((item) => item.id));
   return [...current, ...next.filter((item) => !seen.has(item.id))].slice(0, MAX_LIST_ITEMS);
+};
+
+const mergePrivateThreads = (
+  current: PrivateMessageThread[],
+  next: PrivateMessageThread[],
+): PrivateMessageThread[] => {
+  const seen = new Set(current.map((thread) => thread.user.userId));
+  return [...current, ...next.filter((thread) => !seen.has(thread.user.userId))].slice(
+    0,
+    MAX_LIST_ITEMS,
+  );
 };
 
 /** 记录当前消息分类的滚动位置 */
@@ -136,6 +151,27 @@ const handleListScroll = (event: Event): void => {
   canScrollToTop.value = container.scrollTop > 100;
 };
 
+/**
+ * 列表实际可见后再清除当前分类的未读标记
+ * @param category - 消息分类
+ * @param currentUserId - 发起请求的账号
+ */
+const markVisibleCategoryRead = async (
+  category: MessageCategory,
+  currentUserId: number,
+): Promise<void> => {
+  await nextTick();
+  if (
+    !props.open ||
+    user.profile?.userId !== currentUserId ||
+    activeTab.value !== category ||
+    currentThread.value
+  ) {
+    return;
+  }
+  message.markCategoryRead(category, currentUserId);
+};
+
 /** 平滑返回当前消息分类顶部 */
 const scrollListToTop = (): void => {
   listScrollRef.value?.scrollTo({ top: 0, behavior: "smooth" });
@@ -146,6 +182,7 @@ const selectCategory = (category: string): void => {
   const nextCategory = category as MessageCategory;
   if (nextCategory === activeTab.value) return;
   saveListScroll(activeTab.value);
+  currentThread.value = null;
   canScrollToTop.value = false;
   activeTab.value = nextCategory;
 };
@@ -165,38 +202,62 @@ const resetLists = (): void => {
   cursors.comment = -1;
   cursors.mention = 0;
   cursors.notice = -1;
+  consumedPrivateOffset = 0;
+  consumedMentionOffset = 0;
 };
 
 /**
  * 加载私信会话列表
- * @param reset - 是否从第一页重新加载
+ * @param mode - 加载方式：重置、追加或保留分页的自动刷新
  */
-const loadPrivate = async (reset: boolean): Promise<void> => {
+const loadPrivate = async (mode: LoadMode): Promise<void> => {
   const currentUserId = user.profile?.userId;
   if (!currentUserId) return;
   const token = ++requestTokens.private;
-  if (reset) loading.private = true;
-  else loadingMore.private = true;
+  if (mode === "reset") loading.private = true;
+  else if (mode === "append") loadingMore.private = true;
   errors.private = "";
   try {
-    const offset = reset ? 0 : privateThreads.value.length;
-    const limit = Math.min(MESSAGE_PAGE_SIZE, MAX_LIST_ITEMS - offset);
+    const offset = mode === "append" ? consumedPrivateOffset : 0;
+    const limit = Math.min(
+      MESSAGE_PAGE_SIZE,
+      MAX_LIST_ITEMS - (mode === "append" ? privateThreads.value.length : 0),
+    );
     if (limit <= 0) {
-      more.private = false;
+      if (mode === "append") more.private = false;
       return;
     }
     const page = await fetchPrivateThreads(currentUserId, offset, limit);
-    if (token !== requestTokens.private || !props.open) return;
-    privateThreads.value = reset ? page.items : mergeById(privateThreads.value, page.items);
-    more.private = page.more && privateThreads.value.length < MAX_LIST_ITEMS;
+    if (token !== requestTokens.private || !props.open || currentUserId !== user.profile?.userId) {
+      return;
+    }
+    const previousUserIds = new Set(privateThreads.value.map((thread) => thread.user.userId));
+    if (mode === "reset") {
+      privateThreads.value = page.items;
+      consumedPrivateOffset = page.items.length;
+    } else if (mode === "append") {
+      privateThreads.value = mergePrivateThreads(privateThreads.value, page.items);
+      consumedPrivateOffset += page.items.length;
+    } else {
+      const freshCount = page.items.filter(
+        (thread) => !previousUserIds.has(thread.user.userId),
+      ).length;
+      privateThreads.value = mergePrivateThreads(page.items, privateThreads.value);
+      consumedPrivateOffset += freshCount;
+    }
+    if (mode !== "refresh") {
+      more.private = page.more && consumedPrivateOffset < MAX_LIST_ITEMS;
+    } else if (privateThreads.value.length >= MAX_LIST_ITEMS) {
+      more.private = false;
+    }
     loaded.private = true;
-    message.markCategoryRead("private", currentUserId);
-    await restoreListScroll("private");
+    await markVisibleCategoryRead("private", currentUserId);
+    if (mode !== "refresh") await restoreListScroll("private");
   } catch (cause) {
-    if (token !== requestTokens.private) return;
+    if (token !== requestTokens.private || currentUserId !== user.profile?.userId) return;
     errors.private = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    if (token === requestTokens.private) {
+    if (token === requestTokens.private && currentUserId === user.profile?.userId) {
       loading.private = false;
       loadingMore.private = false;
     }
@@ -206,44 +267,73 @@ const loadPrivate = async (reset: boolean): Promise<void> => {
 /**
  * 加载评论、提及或通知列表
  * @param category - 消息分类
- * @param reset - 是否从第一页重新加载
+ * @param mode - 加载方式：重置、追加或保留分页的自动刷新
  */
-const loadActivity = async (category: ActivityCategory, reset: boolean): Promise<void> => {
+const loadActivity = async (category: ActivityCategory, mode: LoadMode): Promise<void> => {
   const currentUserId = user.profile?.userId;
   if (!currentUserId) return;
   const token = ++requestTokens[category];
-  if (reset) loading[category] = true;
-  else loadingMore[category] = true;
+  if (mode === "reset") loading[category] = true;
+  else if (mode === "append") loadingMore[category] = true;
   errors[category] = "";
   try {
-    const current = reset ? [] : activityItems.value[category];
-    const limit = Math.min(MESSAGE_PAGE_SIZE, MAX_LIST_ITEMS - current.length);
+    const current = mode === "reset" ? [] : activityItems.value[category];
+    const limit = Math.min(
+      MESSAGE_PAGE_SIZE,
+      MAX_LIST_ITEMS - (mode === "append" ? current.length : 0),
+    );
     if (limit <= 0) {
-      more[category] = false;
+      if (mode === "append") more[category] = false;
       return;
     }
     const page =
       category === "comment"
-        ? await fetchCommentMessages(currentUserId, reset ? -1 : cursors.comment, limit)
+        ? await fetchCommentMessages(currentUserId, mode === "append" ? cursors.comment : -1, limit)
         : category === "mention"
-          ? await fetchMentionMessages(reset ? 0 : current.length, limit)
-          : await fetchNoticeMessages(reset ? -1 : cursors.notice, limit);
-    if (token !== requestTokens[category] || !props.open) return;
-    activityItems.value = {
-      ...activityItems.value,
-      [category]: reset ? page.items : mergeById(current, page.items),
-    };
-    if (category === "mention") cursors.mention = activityItems.value.mention.length;
-    else if (page.cursor !== undefined) cursors[category] = page.cursor;
-    more[category] = page.more && activityItems.value[category].length < MAX_LIST_ITEMS;
+          ? await fetchMentionMessages(mode === "append" ? consumedMentionOffset : 0, limit)
+          : await fetchNoticeMessages(
+              category === "notice" && mode === "append" ? cursors.notice : -1,
+              limit,
+            );
+    if (
+      token !== requestTokens[category] ||
+      !props.open ||
+      currentUserId !== user.profile?.userId
+    ) {
+      return;
+    }
+    const previousIds = new Set(current.map((item) => item.id));
+    const nextItems =
+      mode === "reset"
+        ? page.items
+        : mode === "append"
+          ? mergeById(current, page.items)
+          : mergeById(page.items, current);
+    activityItems.value = { ...activityItems.value, [category]: nextItems };
+    if (category === "mention") {
+      if (mode === "reset") consumedMentionOffset = page.items.length;
+      else if (mode === "append") consumedMentionOffset += page.items.length;
+      else {
+        consumedMentionOffset += page.items.filter((item) => !previousIds.has(item.id)).length;
+      }
+      cursors.mention = consumedMentionOffset;
+    } else if (mode !== "refresh" && page.cursor !== undefined) {
+      cursors[category] = page.cursor;
+    }
+    if (mode !== "refresh") {
+      const consumed = category === "mention" ? consumedMentionOffset : nextItems.length;
+      more[category] = page.more && consumed < MAX_LIST_ITEMS;
+    } else if (nextItems.length >= MAX_LIST_ITEMS) {
+      more[category] = false;
+    }
     loaded[category] = true;
-    message.markCategoryRead(category, currentUserId);
-    await restoreListScroll(category);
+    await markVisibleCategoryRead(category, currentUserId);
+    if (mode !== "refresh") await restoreListScroll(category);
   } catch (cause) {
     if (token !== requestTokens[category]) return;
     errors[category] = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    if (token === requestTokens[category]) {
+    if (token === requestTokens[category] && currentUserId === user.profile?.userId) {
       loading[category] = false;
       loadingMore[category] = false;
     }
@@ -251,8 +341,8 @@ const loadActivity = async (category: ActivityCategory, reset: boolean): Promise
 };
 
 /** 加载当前标签 */
-const loadCategory = (category: MessageCategory, reset: boolean): Promise<void> =>
-  category === "private" ? loadPrivate(reset) : loadActivity(category, reset);
+const loadCategory = (category: MessageCategory, mode: LoadMode): Promise<void> =>
+  category === "private" ? loadPrivate(mode) : loadActivity(category, mode);
 
 /** 进入指定私信会话 */
 const openThread = (thread: PrivateMessageThread): void => {
@@ -284,7 +374,7 @@ const onThreadRowKeydown = (event: KeyboardEvent, thread: PrivateMessageThread):
 /** 返回私信会话列表 */
 const closeThread = (): void => {
   currentThread.value = null;
-  if (!loaded.private && !loading.private) void loadPrivate(true);
+  if (!loaded.private && !loading.private) void loadPrivate("reset");
   void restoreListScroll("private");
   void nextTick(() => {
     const row = listScrollRef.value?.querySelector<HTMLElement>(
@@ -315,7 +405,15 @@ const pollVisibleCategory = async (): Promise<void> => {
   } catch {
     // 未读数量刷新失败不阻止当前分类继续更新
   }
-  await loadCategory(category, true);
+  if (
+    category !== activeTab.value ||
+    currentThread.value ||
+    !props.open ||
+    currentUserId !== user.profile?.userId
+  ) {
+    return;
+  }
+  await loadCategory(category, "refresh");
 };
 
 const documentVisibility = useDocumentVisibility();
@@ -341,25 +439,29 @@ watch(
 );
 
 watch(activeTab, (category) => {
-  currentThread.value = null;
-  const currentUserId = user.profile?.userId;
-  if (currentUserId) message.markCategoryRead(category, currentUserId);
-  if (props.open && !loaded[category] && !loading[category]) void loadCategory(category, true);
-  else void restoreListScroll(category);
+  if (props.open && !loaded[category] && !loading[category]) {
+    void loadCategory(category, "reset");
+  } else {
+    void restoreListScroll(category);
+  }
 });
 
 watch(
   () => props.open,
   (open) => {
     if (!open) {
-      if (!currentThread.value) saveListScroll(activeTab.value);
-      message.rememberView(activeTab.value, currentThread.value, listScrollPositions);
+      if (viewAccountId.value !== null && viewAccountId.value === user.profile?.userId) {
+        if (!currentThread.value) saveListScroll(activeTab.value);
+        message.rememberView(activeTab.value, currentThread.value, listScrollPositions);
+      }
+      viewAccountId.value = null;
       for (const category of ["private", "comment", "mention", "notice"] as MessageCategory[]) {
         requestTokens[category] += 1;
       }
       return;
     }
     resetLists();
+    viewAccountId.value = user.profile?.userId ?? null;
     const requestedThread = message.consumeRequestedThread();
     const restored = requestedThread ? null : message.restoreView();
     for (const category of ["private", "comment", "mention", "notice"] as MessageCategory[]) {
@@ -369,9 +471,7 @@ watch(
     const category = restored?.category ?? "private";
     activeTab.value = category;
     currentThread.value = null;
-    const currentUserId = user.profile?.userId;
-    if (currentUserId) message.markCategoryRead(category, currentUserId);
-    void loadCategory(category, true);
+    void loadCategory(category, "reset");
     const thread = requestedThread ?? restored?.thread;
     if (category === "private" && thread) {
       const restoredThread = { ...thread };
@@ -389,8 +489,35 @@ watch(
     if (!props.open || !thread) return;
     const requested = message.consumeRequestedThread();
     if (!requested) return;
-    activeTab.value = "private";
     currentThread.value = requested;
+    activeTab.value = "private";
+  },
+);
+
+watch(
+  () => message.readAllVersion,
+  () => {
+    privateThreads.value = privateThreads.value.map((thread) =>
+      thread.unreadCount > 0 ? { ...thread, unreadCount: 0 } : thread,
+    );
+  },
+);
+
+watch(
+  () => user.profile?.userId,
+  (userId, previousUserId) => {
+    if (!previousUserId || userId === previousUserId) return;
+    viewAccountId.value = null;
+    const categoryChanged = activeTab.value !== "private";
+    resetLists();
+    currentThread.value = null;
+    lastThreadId.value = "";
+    activeTab.value = "private";
+    for (const category of ["private", "comment", "mention", "notice"] as MessageCategory[]) {
+      listScrollPositions[category] = 0;
+    }
+    canScrollToTop.value = false;
+    if (props.open && !categoryChanged) void loadCategory("private", "reset");
   },
 );
 </script>
@@ -405,7 +532,7 @@ watch(
       @navigate="emit('navigate')"
       @close="emit('close')"
       @read="handleThreadRead"
-      @sent="loadPrivate(true)"
+      @sent="loadPrivate('reset')"
     />
 
     <div v-else class="relative flex min-h-0 flex-1 flex-col px-5 pb-4 pt-3">
@@ -441,7 +568,7 @@ watch(
           >
             <div class="flex flex-col items-center gap-3 text-center">
               <p class="max-w-sm text-sm text-on-surface-variant">{{ errors.private }}</p>
-              <SButton variant="secondary" size="small" @click="loadPrivate(true)">
+              <SButton variant="secondary" size="small" @click="loadPrivate('reset')">
                 {{ t("common.retry") }}
               </SButton>
             </div>
@@ -506,7 +633,7 @@ watch(
                 variant="text"
                 size="small"
                 :loading="loadingMore.private"
-                @click="loadPrivate(false)"
+                @click="loadPrivate('append')"
               >
                 {{ t("messages.loadMore") }}
               </SButton>
@@ -524,8 +651,8 @@ watch(
           :loading-more="loadingMore[activeTab]"
           :error="errors[activeTab]"
           :more="more[activeTab]"
-          @retry="loadActivity(activeTab, true)"
-          @load-more="loadActivity(activeTab, false)"
+          @retry="loadActivity(activeTab, 'reset')"
+          @load-more="loadActivity(activeTab, 'append')"
           @navigate="emit('navigate')"
         />
       </div>

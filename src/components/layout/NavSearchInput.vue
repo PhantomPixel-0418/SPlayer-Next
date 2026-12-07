@@ -121,6 +121,7 @@ const onMenuSelect = async (key: string): Promise<void> => {
       :placeholder="placeholder"
       size="large"
       clearable
+      :context-menu="false"
       @update:model-value="emit('update:modelValue', $event)"
       @contextmenu="onContextMenu"
       @keydown="emit('keydown', $event)"

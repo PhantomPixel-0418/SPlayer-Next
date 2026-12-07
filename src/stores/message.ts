@@ -37,13 +37,25 @@ export const useMessageStore = defineStore(
     const privateThreadReadTimes = ref<Record<string, number>>({});
     const readBaselines = ref<Record<string, MessageReadBaseline>>({});
     const serverUnread = ref<MessageUnreadCounts>({ ...EMPTY_COUNTS });
+    const readAllVersion = ref(0);
     const requestedThread = shallowRef<MessageUser | null>(null);
     /** 顶栏总数直接取服务器未读，不扣减本地分类浏览基线 */
     const totalUnread = computed(() =>
       Object.values(serverUnread.value).reduce((sum, value) => sum + value, 0),
     );
     let requestToken = 0;
+    let accountGeneration = 0;
+    let markAllInFlight = false;
+    let activeAccountId: number | null = null;
     let viewState: MessageViewState | null = null;
+
+    /**
+     * 设定当前消息状态所属账号
+     * @param userId - 当前登录用户 ID，退出登录时为 null
+     */
+    const setActiveAccount = (userId: number | null): void => {
+      activeAccountId = userId;
+    };
 
     /** 请求顶栏消息抽屉打开指定私信 */
     const requestPrivateThread = (thread: MessageUser): void => {
@@ -85,6 +97,7 @@ export const useMessageStore = defineStore(
       thread: MessageUser | null,
       scrollPositions: Readonly<Record<MessageCategory, number>>,
     ): void => {
+      if (activeAccountId === null) return;
       viewState = {
         category,
         ...(thread ? { thread: { ...thread } } : {}),
@@ -199,11 +212,13 @@ export const useMessageStore = defineStore(
 
     /** 刷新服务器未读数量 */
     const refreshUnread = async (userId: number): Promise<void> => {
+      if (userId !== activeAccountId || markAllInFlight) return;
       const token = ++requestToken;
+      const generation = accountGeneration;
       loading.value = true;
       try {
         const next = await fetchMessageUnreadCounts();
-        if (token !== requestToken) return;
+        if (token !== requestToken || generation !== accountGeneration) return;
         const baseline = {
           ...(readBaselines.value[String(userId)]?.counts ?? EMPTY_COUNTS),
         };
@@ -220,7 +235,7 @@ export const useMessageStore = defineStore(
         unread.value = visible;
         if (baselineChanged) saveReadBaseline(userId, baseline);
       } finally {
-        if (token === requestToken) loading.value = false;
+        if (token === requestToken && generation === accountGeneration) loading.value = false;
       }
     };
 
@@ -229,6 +244,7 @@ export const useMessageStore = defineStore(
      * @param category - 消息分类
      */
     const markCategoryRead = (category: MessageCategory, userId: number): void => {
+      if (userId !== activeAccountId) return;
       const current = readBaselines.value[String(userId)]?.counts ?? EMPTY_COUNTS;
       if (current[category] !== serverUnread.value[category]) {
         saveReadBaseline(userId, {
@@ -241,22 +257,46 @@ export const useMessageStore = defineStore(
       }
     };
 
+    /**
+     * 服务器确认已读后清除对应分类的旧基线
+     * @param category - 消息分类
+     * @param userId - 当前用户 ID
+     */
+    const clearCategoryBaseline = (category: MessageCategory, userId: number): void => {
+      if (userId !== activeAccountId) return;
+      const current = readBaselines.value[String(userId)]?.counts;
+      if (!current || current[category] === 0) return;
+      saveReadBaseline(userId, { ...current, [category]: 0 });
+    };
+
     /** 读取所有分类并同步清除未读标记 */
     const markAllRead = async (userId: number): Promise<void> => {
+      if (userId !== activeAccountId || markAllInFlight) return;
+      markAllInFlight = true;
+      const generation = accountGeneration;
+      ++requestToken;
       loading.value = true;
       try {
         await readAllMessageCategories(userId);
-        saveReadBaseline(userId, serverUnread.value);
-        serverUnread.value = { ...EMPTY_COUNTS };
-        unread.value = { ...EMPTY_COUNTS };
+        if (generation !== accountGeneration || userId !== activeAccountId) return;
+        saveReadBaseline(userId, { ...EMPTY_COUNTS });
+        readAllVersion.value += 1;
+        markAllInFlight = false;
+        await refreshUnread(userId);
       } finally {
-        loading.value = false;
+        if (generation === accountGeneration) {
+          markAllInFlight = false;
+          loading.value = false;
+        }
       }
     };
 
     /** 清理退出登录后的消息状态 */
     const clear = (): void => {
       requestToken += 1;
+      accountGeneration += 1;
+      markAllInFlight = false;
+      activeAccountId = null;
       unread.value = { ...EMPTY_COUNTS };
       serverUnread.value = { ...EMPTY_COUNTS };
       requestedThread.value = null;
@@ -272,8 +312,10 @@ export const useMessageStore = defineStore(
       hiddenPrivateMessages,
       privateThreadReadTimes,
       readBaselines,
+      readAllVersion,
       totalUnread,
       requestedThread,
+      setActiveAccount,
       requestPrivateThread,
       consumeRequestedThread,
       setSendShortcut,
@@ -287,6 +329,7 @@ export const useMessageStore = defineStore(
       markPrivateThreadRead,
       refreshUnread,
       markCategoryRead,
+      clearCategoryBaseline,
       markAllRead,
       clear,
     };
