@@ -19,9 +19,6 @@ const emit = defineEmits<{
 
 const { t, locale } = useI18n();
 
-/** 超过该长度的评论与详情提供展开入口 */
-const LONG_TEXT_LENGTH = 80;
-
 const expandedIds = ref(new Set<string>());
 
 /** 切换消息展开状态 */
@@ -34,12 +31,10 @@ const toggleExpanded = (id: string): void => {
 
 const isExpanded = (id: string): boolean => expandedIds.value.has(id);
 
-const isLongText = (value?: string): boolean =>
-  typeof value === "string" && value.length > LONG_TEXT_LENGTH;
-
+/** 会被行数截断的正文，以及始终截断的详情，都提供展开入口 */
 const canExpand = (item: ActivityMessage): boolean =>
-  (isLongText(item.text) && (item.kind === "commentReply" || item.kind === "likedComment")) ||
-  isLongText(item.detail);
+  Boolean(item.detail) ||
+  (Boolean(item.text) && (item.kind === "commentReply" || item.kind === "likedComment"));
 
 /** 在系统浏览器打开网易云用户主页 */
 const openUser = (userId?: number): void => {

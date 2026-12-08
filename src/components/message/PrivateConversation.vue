@@ -105,7 +105,7 @@ const acknowledgeRead = async (latestTime: number): Promise<void> => {
   }
   readAckPending.add(key);
   try {
-    await readPrivateThread(peerId);
+    await readPrivateThread(peerId, accountId);
     if (accountId !== props.currentUserId || peerId !== props.user.userId) return;
     acknowledgedReadTime = Math.max(acknowledgedReadTime, latestTime);
     messageStore.clearCategoryBaseline("private", accountId);
@@ -364,12 +364,15 @@ const refreshConversation = async (): Promise<void> => {
     const latest = page.items.filter(
       (item) => !messageStore.isPrivateMessageHidden(accountId, item.id),
     );
+    const currentIds = new Set(messages.value.map((item) => item.id));
+    const overlaps = latest.some((item) => currentIds.has(item.id));
     const earliestTime = latest[0]?.time;
     const older =
-      messages.value.length > RECENT_MESSAGE_LIMIT && earliestTime !== undefined
+      overlaps && earliestTime !== undefined
         ? messages.value.filter((item) => item.time < earliestTime)
         : [];
-    const nextMessages = mergeMessages(older, latest).slice(-MAX_MESSAGES);
+    const merged = mergeMessages(older, latest);
+    const nextMessages = merged.slice(-MAX_MESSAGES);
     markLatestMessageRead(nextMessages);
     const unchanged =
       nextMessages.length === messages.value.length &&
@@ -384,6 +387,12 @@ const refreshConversation = async (): Promise<void> => {
       });
     if (unchanged) return;
     const shouldFollow = followingLatest.value;
+    if (overlaps) {
+      more.value = more.value || merged.length > MAX_MESSAGES;
+    } else {
+      cursor.value = page.cursor ?? cursor.value;
+      more.value = page.more && nextMessages.length < MAX_MESSAGES;
+    }
     messages.value = nextMessages;
     if (shouldFollow) await scrollToBottom();
   } catch {
@@ -428,16 +437,20 @@ const send = async (): Promise<void> => {
   loadingMore.value = false;
   try {
     if (image) {
-      await sendPrivateImage(peerId, {
-        name: image.file.name,
-        mimeType: image.file.type,
-        bytes: new Uint8Array(await image.file.arrayBuffer()),
-        width: image.width,
-        height: image.height,
-      });
+      await sendPrivateImage(
+        peerId,
+        {
+          name: image.file.name,
+          mimeType: image.file.type,
+          bytes: new Uint8Array(await image.file.arrayBuffer()),
+          width: image.width,
+          height: image.height,
+        },
+        accountId,
+      );
       if (selectedImage.value === image) clearSelectedImage();
     }
-    if (text) await sendPrivateText(peerId, text);
+    if (text) await sendPrivateText(peerId, text, accountId);
     if (messageStore.getDraft(accountId, peerId) === draftAtSend) {
       messageStore.setDraft(accountId, peerId, "");
     }
@@ -449,6 +462,14 @@ const send = async (): Promise<void> => {
   } catch (cause) {
     if (sendToken !== sendGeneration) return;
     toast.error(cause instanceof Error ? cause.message : String(cause));
+    if (
+      componentAlive &&
+      messages.value.length === 0 &&
+      accountId === props.currentUserId &&
+      peerId === props.user.userId
+    ) {
+      void loadConversation(true, false);
+    }
   } finally {
     if (sendToken === sendGeneration) sending.value = false;
   }
@@ -549,7 +570,7 @@ const handleMessageAction = async (action: string, item: PrivateChatMessage): Pr
   if (action !== "revoke" || !item.mine || messageActionId.value) return;
   messageActionId.value = item.id;
   try {
-    await revokePrivateMessage(item.id);
+    await revokePrivateMessage(item.id, props.currentUserId);
     messageStore.hidePrivateMessage(props.currentUserId, item.id);
     messages.value = messages.value.filter((message) => message.id !== item.id);
     emit("sent");

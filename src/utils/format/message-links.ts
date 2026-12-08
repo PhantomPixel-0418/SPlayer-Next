@@ -8,28 +8,29 @@ const CLOSING_BRACKET_OPENERS: Record<string, string> = {
   "}": "{",
 };
 
-const isPairedClosingBracket = (value: string, bracket: string): boolean => {
-  const opener = CLOSING_BRACKET_OPENERS[bracket];
-  if (!opener) return false;
-  let depth = 0;
-  for (const char of value) {
-    if (char === opener) depth += 1;
-    else if (char === bracket) depth -= 1;
-  }
-  return depth >= 0;
-};
-
 /**
  * 去掉链接末尾标点，但保留与链接内左括号配对的右括号
  * @param value - 候选链接
  * @returns 清理后的链接
  */
 const trimTrailingPunctuation = (value: string): string => {
+  const bracketBalances: Record<string, number> = {};
+  for (const char of value) {
+    if (char === "(") bracketBalances[")"] = (bracketBalances[")"] ?? 0) + 1;
+    else if (char === "[") bracketBalances["]"] = (bracketBalances["]"] ?? 0) + 1;
+    else if (char === "{") bracketBalances["}"] = (bracketBalances["}"] ?? 0) + 1;
+    else if (char in CLOSING_BRACKET_OPENERS) {
+      bracketBalances[char] = (bracketBalances[char] ?? 0) - 1;
+    }
+  }
+
   let end = value.length;
   while (end > 0) {
     const trailing = value[end - 1];
     if (!TRAILING_PUNCTUATION_PATTERN.test(trailing)) break;
-    if (isPairedClosingBracket(value.slice(0, end), trailing)) break;
+    const isClosingBracket = trailing in CLOSING_BRACKET_OPENERS;
+    if (isClosingBracket && (bracketBalances[trailing] ?? 0) >= 0) break;
+    if (isClosingBracket) bracketBalances[trailing] += 1;
     end -= 1;
   }
   return value.slice(0, end);

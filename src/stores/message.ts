@@ -210,14 +210,18 @@ export const useMessageStore = defineStore(
       );
     };
 
-    /** 刷新服务器未读数量 */
-    const refreshUnread = async (userId: number): Promise<void> => {
-      if (userId !== activeAccountId || markAllInFlight) return;
+    /**
+     * 刷新服务器未读数量
+     * @param userId - 当前用户 ID
+     * @param force - 是否忽略一键已读的并发保护
+     */
+    const refreshUnread = async (userId: number, force = false): Promise<void> => {
+      if (userId !== activeAccountId || (!force && markAllInFlight)) return;
       const token = ++requestToken;
       const generation = accountGeneration;
       loading.value = true;
       try {
-        const next = await fetchMessageUnreadCounts();
+        const next = await fetchMessageUnreadCounts(userId);
         if (token !== requestToken || generation !== accountGeneration) return;
         const baseline = {
           ...(readBaselines.value[String(userId)]?.counts ?? EMPTY_COUNTS),
@@ -281,8 +285,11 @@ export const useMessageStore = defineStore(
         if (generation !== accountGeneration || userId !== activeAccountId) return;
         saveReadBaseline(userId, { ...EMPTY_COUNTS });
         readAllVersion.value += 1;
-        markAllInFlight = false;
-        await refreshUnread(userId);
+        try {
+          await refreshUnread(userId, true);
+        } catch {
+          // 计数刷新失败不否定已完成的服务器清理，后续轮询会恢复
+        }
       } finally {
         if (generation === accountGeneration) {
           markAllInFlight = false;

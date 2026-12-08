@@ -162,6 +162,7 @@ const markVisibleCategoryRead = async (
 ): Promise<void> => {
   await nextTick();
   if (
+    document.hidden ||
     !props.open ||
     user.profile?.userId !== currentUserId ||
     activeTab.value !== category ||
@@ -214,6 +215,7 @@ const loadPrivate = async (mode: LoadMode): Promise<void> => {
   const currentUserId = user.profile?.userId;
   if (!currentUserId) return;
   const token = ++requestTokens.private;
+  const readVersion = message.readAllVersion;
   if (mode === "reset") loading.private = true;
   else if (mode === "append") loadingMore.private = true;
   errors.private = "";
@@ -231,25 +233,32 @@ const loadPrivate = async (mode: LoadMode): Promise<void> => {
     if (token !== requestTokens.private || !props.open || currentUserId !== user.profile?.userId) {
       return;
     }
+    const items =
+      readVersion === message.readAllVersion
+        ? page.items
+        : page.items.map((thread) =>
+            thread.unreadCount > 0 ? { ...thread, unreadCount: 0 } : thread,
+          );
     const previousUserIds = new Set(privateThreads.value.map((thread) => thread.user.userId));
+    const overlaps = items.some((thread) => previousUserIds.has(thread.user.userId));
     if (mode === "reset") {
-      privateThreads.value = page.items;
-      consumedPrivateOffset = page.items.length;
+      privateThreads.value = items;
+      consumedPrivateOffset = items.length;
     } else if (mode === "append") {
-      privateThreads.value = mergePrivateThreads(privateThreads.value, page.items);
-      consumedPrivateOffset += page.items.length;
+      privateThreads.value = mergePrivateThreads(privateThreads.value, items);
+      consumedPrivateOffset += items.length;
+    } else if (!overlaps) {
+      privateThreads.value = items;
+      consumedPrivateOffset = items.length;
     } else {
-      const freshCount = page.items.filter(
-        (thread) => !previousUserIds.has(thread.user.userId),
-      ).length;
-      privateThreads.value = mergePrivateThreads(page.items, privateThreads.value);
+      const freshCount = items.filter((thread) => !previousUserIds.has(thread.user.userId)).length;
+      privateThreads.value = mergePrivateThreads(items, privateThreads.value);
       consumedPrivateOffset += freshCount;
     }
-    if (mode !== "refresh") {
-      more.private = page.more && consumedPrivateOffset < MAX_LIST_ITEMS;
-    } else if (privateThreads.value.length >= MAX_LIST_ITEMS) {
-      more.private = false;
-    }
+    more.private =
+      page.more &&
+      privateThreads.value.length < MAX_LIST_ITEMS &&
+      consumedPrivateOffset < MAX_LIST_ITEMS;
     loaded.private = true;
     await markVisibleCategoryRead("private", currentUserId);
     if (mode !== "refresh") await restoreListScroll("private");
@@ -290,9 +299,14 @@ const loadActivity = async (category: ActivityCategory, mode: LoadMode): Promise
       category === "comment"
         ? await fetchCommentMessages(currentUserId, mode === "append" ? cursors.comment : -1, limit)
         : category === "mention"
-          ? await fetchMentionMessages(mode === "append" ? consumedMentionOffset : 0, limit)
+          ? await fetchMentionMessages(
+              currentUserId,
+              mode === "append" ? consumedMentionOffset : 0,
+              limit,
+            )
           : await fetchNoticeMessages(
-              category === "notice" && mode === "append" ? cursors.notice : -1,
+              currentUserId,
+              mode === "append" ? cursors.notice : -1,
               limit,
             );
     if (
@@ -303,34 +317,31 @@ const loadActivity = async (category: ActivityCategory, mode: LoadMode): Promise
       return;
     }
     const previousIds = new Set(current.map((item) => item.id));
-    const nextItems =
-      mode === "reset"
-        ? page.items
-        : mode === "append"
-          ? mergeById(current, page.items)
-          : mergeById(page.items, current);
+    const overlaps = page.items.some((item) => previousIds.has(item.id));
+    let nextItems: ActivityMessage[];
+    if (mode === "reset") nextItems = page.items;
+    else if (mode === "append") nextItems = mergeById(current, page.items);
+    else if (!overlaps) nextItems = page.items;
+    else nextItems = mergeById(page.items, current);
     activityItems.value = { ...activityItems.value, [category]: nextItems };
     if (category === "mention") {
-      if (mode === "reset") consumedMentionOffset = page.items.length;
-      else if (mode === "append") consumedMentionOffset += page.items.length;
-      else {
+      if (mode === "reset" || (mode === "refresh" && !overlaps)) {
+        consumedMentionOffset = page.items.length;
+      } else if (mode === "append") {
+        consumedMentionOffset += page.items.length;
+      } else {
         consumedMentionOffset += page.items.filter((item) => !previousIds.has(item.id)).length;
       }
       cursors.mention = consumedMentionOffset;
-    } else if (mode !== "refresh" && page.cursor !== undefined) {
+    } else if (page.cursor !== undefined && (mode !== "refresh" || !overlaps)) {
       cursors[category] = page.cursor;
     }
-    if (mode !== "refresh") {
-      const consumed = category === "mention" ? consumedMentionOffset : nextItems.length;
-      more[category] = page.more && consumed < MAX_LIST_ITEMS;
-    } else if (nextItems.length >= MAX_LIST_ITEMS) {
-      more[category] = false;
-    }
+    more[category] = page.more && nextItems.length < MAX_LIST_ITEMS;
     loaded[category] = true;
     await markVisibleCategoryRead(category, currentUserId);
     if (mode !== "refresh") await restoreListScroll(category);
   } catch (cause) {
-    if (token !== requestTokens[category]) return;
+    if (token !== requestTokens[category] || currentUserId !== user.profile?.userId) return;
     errors[category] = cause instanceof Error ? cause.message : String(cause);
   } finally {
     if (token === requestTokens[category] && currentUserId === user.profile?.userId) {
@@ -413,7 +424,7 @@ const pollVisibleCategory = async (): Promise<void> => {
   ) {
     return;
   }
-  await loadCategory(category, "refresh");
+  await loadCategory(category, loaded[category] ? "refresh" : "reset");
 };
 
 const documentVisibility = useDocumentVisibility();

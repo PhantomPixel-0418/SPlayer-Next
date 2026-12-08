@@ -1,5 +1,5 @@
 import { app, clipboard, ClipboardItem, dialog, ipcMain, nativeImage, shell } from "electron";
-import { mkdir, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, stat, unlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join, basename, extname } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -33,6 +33,34 @@ const sanitizeFileName = (fileName: string): string =>
 const MAX_REMOTE_IMAGE_BYTES = 10 * 1024 * 1024;
 /** 预览文件保留时间，给外部查看器留出读取窗口 */
 const IMAGE_PREVIEW_RETENTION_MS = 5 * 60_000;
+
+/** 获取图片预览临时目录 */
+const getImagePreviewDir = (): string => join(app.getPath("temp"), "SPlayer-Next", "image-preview");
+
+/**
+ * 回收上次运行遗留的过期预览文件
+ * @param dir - 图片预览目录
+ */
+const cleanupImagePreviews = async (dir: string): Promise<void> => {
+  let entries: string[];
+  try {
+    entries = await readdir(dir);
+  } catch {
+    return;
+  }
+  const now = Date.now();
+  for (const entry of entries) {
+    if (!entry.startsWith("preview-")) continue;
+    const target = join(dir, entry);
+    try {
+      const info = await stat(target);
+      if (!info.isFile() || now - info.mtimeMs < IMAGE_PREVIEW_RETENTION_MS) continue;
+      await unlink(target);
+    } catch {
+      // 文件可能正被外部查看器占用或已删除，忽略即可
+    }
+  }
+};
 
 /**
  * 注册系统相关的 IPC 事件
@@ -147,8 +175,9 @@ export const registerSystemIpc = (): void => {
     try {
       const sourceExt = extname(sanitizeFileName(fileName)).toLowerCase();
       const extension = /^\.(?:jpe?g|png|webp|gif|bmp)$/.test(sourceExt) ? sourceExt : ".png";
-      const dir = join(app.getPath("temp"), "SPlayer-Next", "image-preview");
+      const dir = getImagePreviewDir();
       await mkdir(dir, { recursive: true });
+      void cleanupImagePreviews(dir);
       const target = join(dir, `preview-${randomUUID()}${extension}`);
       await writeFile(target, Buffer.from(data));
       const error = await shell.openPath(target);

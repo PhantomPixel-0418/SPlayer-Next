@@ -57,6 +57,7 @@ const props = withDefaults(defineProps<SInputProps>(), {
 });
 
 const isTextarea = computed(() => props.type === "textarea");
+const isPassword = computed(() => props.type === "password");
 
 const resizeClass = computed(() => {
   switch (props.resize) {
@@ -108,19 +109,26 @@ let selectionRestoreFrame: number | undefined;
 const selectedText = computed(() =>
   editValue.value.slice(editSelection.value.start, editSelection.value.end),
 );
-const canEdit = computed(() => !!editTarget.value && !props.disabled && !props.readonly);
+const canEdit = computed(
+  () =>
+    !!editTarget.value &&
+    !props.disabled &&
+    !props.readonly &&
+    !editTarget.value.disabled &&
+    !editTarget.value.readOnly,
+);
 const contextMenuItems = computed<DropdownMenuItem[]>(() => [
   {
     key: "cut",
     label: t("inputMenu.cut"),
     icon: markRaw(IconLucideScissors),
-    disabled: !canEdit.value || !selectedText.value,
+    disabled: isPassword.value || !canEdit.value || !selectedText.value,
   },
   {
     key: "copy",
     label: t("inputMenu.copy"),
     icon: markRaw(IconLucideCopy),
-    disabled: !selectedText.value,
+    disabled: isPassword.value || !selectedText.value,
   },
   {
     key: "paste",
@@ -234,7 +242,7 @@ const captureEditSnapshot = (): EditSnapshot | null => {
 const isEditSnapshotCurrent = (snapshot: EditSnapshot | null): boolean =>
   !!snapshot &&
   snapshot.target === editTarget.value &&
-  snapshot.value === editValue.value &&
+  snapshot.value === snapshot.target.value &&
   snapshot.start === editSelection.value.start &&
   snapshot.end === editSelection.value.end;
 
@@ -320,6 +328,7 @@ const selectAll = (): void => {
 };
 
 const handleContextMenuSelect = async (key: string): Promise<void> => {
+  if (isPassword.value && (key === "cut" || key === "copy")) return;
   if (["cut", "copy", "paste", "delete", "selectAll"].includes(key)) {
     restoreSelectionAfterClose = true;
   }
