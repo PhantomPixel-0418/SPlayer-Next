@@ -255,13 +255,14 @@ const loadPrivate = async (mode: LoadMode): Promise<void> => {
       privateThreads.value = mergePrivateThreads(items, privateThreads.value);
       consumedPrivateOffset += freshCount;
     }
-    /** 重叠刷新时已加载尾部仍然完整，保留原 more，避免用第一页结果重新显示空页加载按钮 */
-    more.private =
-      mode === "refresh" && overlaps
+    /** 重叠刷新时保留尾部 more；但合并后达到容量上限时必须隐藏无效的加载入口 */
+    const hasCapacity =
+      privateThreads.value.length < MAX_LIST_ITEMS && consumedPrivateOffset < MAX_LIST_ITEMS;
+    more.private = hasCapacity
+      ? mode === "refresh" && overlaps
         ? more.private
-        : page.more &&
-          privateThreads.value.length < MAX_LIST_ITEMS &&
-          consumedPrivateOffset < MAX_LIST_ITEMS;
+        : page.more
+      : false;
     loaded.private = true;
     await markVisibleCategoryRead("private", currentUserId);
     if (mode !== "refresh") await restoreListScroll("private");
@@ -339,11 +340,13 @@ const loadActivity = async (category: ActivityCategory, mode: LoadMode): Promise
     } else if (page.cursor !== undefined && (mode !== "refresh" || !overlaps)) {
       cursors[category] = page.cursor;
     }
-    /** 重叠刷新时已加载尾部仍然完整，保留原 more，避免用第一页结果重新显示空页加载按钮 */
+    /** 重叠刷新时保留尾部 more；但列表达到容量上限时必须隐藏无效的加载入口 */
     more[category] =
-      mode === "refresh" && overlaps
-        ? more[category]
-        : page.more && nextItems.length < MAX_LIST_ITEMS;
+      nextItems.length < MAX_LIST_ITEMS
+        ? mode === "refresh" && overlaps
+          ? more[category]
+          : page.more
+        : false;
     loaded[category] = true;
     await markVisibleCategoryRead(category, currentUserId);
     if (mode !== "refresh") await restoreListScroll(category);
