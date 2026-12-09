@@ -255,10 +255,13 @@ const loadPrivate = async (mode: LoadMode): Promise<void> => {
       privateThreads.value = mergePrivateThreads(items, privateThreads.value);
       consumedPrivateOffset += freshCount;
     }
+    /** 重叠刷新时已加载尾部仍然完整，保留原 more，避免用第一页结果重新显示空页加载按钮 */
     more.private =
-      page.more &&
-      privateThreads.value.length < MAX_LIST_ITEMS &&
-      consumedPrivateOffset < MAX_LIST_ITEMS;
+      mode === "refresh" && overlaps
+        ? more.private
+        : page.more &&
+          privateThreads.value.length < MAX_LIST_ITEMS &&
+          consumedPrivateOffset < MAX_LIST_ITEMS;
     loaded.private = true;
     await markVisibleCategoryRead("private", currentUserId);
     if (mode !== "refresh") await restoreListScroll("private");
@@ -336,7 +339,11 @@ const loadActivity = async (category: ActivityCategory, mode: LoadMode): Promise
     } else if (page.cursor !== undefined && (mode !== "refresh" || !overlaps)) {
       cursors[category] = page.cursor;
     }
-    more[category] = page.more && nextItems.length < MAX_LIST_ITEMS;
+    /** 重叠刷新时已加载尾部仍然完整，保留原 more，避免用第一页结果重新显示空页加载按钮 */
+    more[category] =
+      mode === "refresh" && overlaps
+        ? more[category]
+        : page.more && nextItems.length < MAX_LIST_ITEMS;
     loaded[category] = true;
     await markVisibleCategoryRead(category, currentUserId);
     if (mode !== "refresh") await restoreListScroll(category);
@@ -657,6 +664,7 @@ watch(
 
         <MessageActivityList
           v-else
+          :key="activeTab"
           :items="activityItems[activeTab]"
           :loading="loading[activeTab]"
           :loading-more="loadingMore[activeTab]"

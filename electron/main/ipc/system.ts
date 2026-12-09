@@ -12,7 +12,7 @@ import { refreshTray } from "@main/services/tray";
 import { getThumbar } from "@main/services/thumbar";
 import { getMainWindow, focusMainWindow } from "@main/window";
 import { fetchBytes } from "@main/utils/fetchBytes";
-import { logsDir } from "@main/utils/paths";
+import { defaultCacheDir, logsDir } from "@main/utils/paths";
 import { consumePendingOrpheusUrl } from "@main/services/orpheus";
 import { consumePendingAudioFiles } from "@main/services/externalFile";
 import { testNetworkProxy } from "@main/utils/proxy";
@@ -34,8 +34,8 @@ const MAX_REMOTE_IMAGE_BYTES = 10 * 1024 * 1024;
 /** 预览文件保留时间，给外部查看器留出读取窗口 */
 const IMAGE_PREVIEW_RETENTION_MS = 5 * 60_000;
 
-/** 获取图片预览临时目录 */
-const getImagePreviewDir = (): string => join(app.getPath("temp"), "SPlayer-Next", "image-preview");
+/** 获取图片预览目录，放在应用缓存下避免使用共享临时目录 */
+const getImagePreviewDir = (): string => join(defaultCacheDir, "image-preview");
 
 /**
  * 回收上次运行遗留的过期预览文件
@@ -176,10 +176,10 @@ export const registerSystemIpc = (): void => {
       const sourceExt = extname(sanitizeFileName(fileName)).toLowerCase();
       const extension = /^\.(?:jpe?g|png|webp|gif|bmp)$/.test(sourceExt) ? sourceExt : ".png";
       const dir = getImagePreviewDir();
-      await mkdir(dir, { recursive: true });
+      await mkdir(dir, { recursive: true, mode: 0o700 });
       void cleanupImagePreviews(dir);
       const target = join(dir, `preview-${randomUUID()}${extension}`);
-      await writeFile(target, Buffer.from(data));
+      await writeFile(target, Buffer.from(data), { mode: 0o600 });
       const error = await shell.openPath(target);
       setTimeout(() => {
         void unlink(target).catch(() => undefined);

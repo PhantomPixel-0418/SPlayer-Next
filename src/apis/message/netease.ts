@@ -15,6 +15,9 @@ import {
 
 export const MESSAGE_PAGE_SIZE = 30;
 
+/** 一键已读翻页间的停顿，降低触发服务端限流的风险 */
+const BULK_READ_PAGE_DELAY_MS = 300;
+
 /**
  * 检查消息系统边界返回的业务码
  * @param body - 接口响应体
@@ -37,8 +40,11 @@ const isSessionConflict = (cause: unknown): boolean =>
 /** 获取四类消息未读数量 */
 export const fetchMessageUnreadCounts = async (
   currentUserId: number,
-): Promise<MessageUnreadCounts> =>
-  normalizeUnreadCounts(await neteaseApi.pl_count({ _expectedUserId: currentUserId }));
+): Promise<MessageUnreadCounts> => {
+  const body = await neteaseApi.pl_count({ _expectedUserId: currentUserId });
+  assertMessageCode(body, "获取未读数量失败");
+  return normalizeUnreadCounts(body);
+};
 
 /**
  * 获取私信会话
@@ -265,6 +271,8 @@ export const readAllMessageCategories = async (userId: number): Promise<void> =>
         if (!page.more || page.items.length === 0) break;
         /** 账号已切换时停止后续页请求，避免继续操作新账号的会话 */
         if (failures.some(isSessionConflict)) break;
+        /** 页间短暂停顿，降低连续翻页触发服务端限流的风险 */
+        await new Promise((resolve) => setTimeout(resolve, BULK_READ_PAGE_DELAY_MS));
       }
     } catch (cause) {
       failures.push(cause);

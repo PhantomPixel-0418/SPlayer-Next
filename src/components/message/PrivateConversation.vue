@@ -388,7 +388,9 @@ const refreshConversation = async (): Promise<void> => {
     if (unchanged) return;
     const shouldFollow = followingLatest.value;
     if (overlaps) {
-      more.value = more.value || merged.length > MAX_MESSAGES;
+      /** 已达上限时列表已被裁剪，剩余容量为零，不再显示只会请求到空页的加载入口 */
+      more.value =
+        nextMessages.length < MAX_MESSAGES && (more.value || merged.length > MAX_MESSAGES);
     } else {
       cursor.value = page.cursor ?? cursor.value;
       more.value = page.more && nextMessages.length < MAX_MESSAGES;

@@ -110,8 +110,12 @@ const panelClass = computed(() => {
         ]"
       />
 
-      <!-- 抽屉面板 -->
-      <DialogContent :class="panelClass" :style="{ width, top, bottom, zIndex }">
+      <!-- 抽屉面板：非模态抽屉不因焦点移出而关闭，避免会话切换时的焦点迁移误触发关闭 -->
+      <DialogContent
+        :class="panelClass"
+        :style="{ width, top, bottom, zIndex }"
+        @focus-outside.prevent
+      >
         <!-- 无障碍标题（始终存在，视觉隐藏） -->
         <DialogTitle class="sr-only">{{ title ?? "抽屉" }}</DialogTitle>
         <DialogDescription class="sr-only">{{ description ?? "" }}</DialogDescription>

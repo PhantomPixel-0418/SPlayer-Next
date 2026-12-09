@@ -277,14 +277,16 @@ const handleContextMenuClosed = (): void => {
 const replaceSelection = (replacement: string, restoreFocus = true): string | undefined => {
   const target = editTarget.value;
   if (!target || !target.isConnected || !canEdit.value) return undefined;
+  /** HTML 规范要求单行输入框赋值时移除换行，先归一化再计算插入与光标 */
+  const normalized = isTextarea.value ? replacement : replacement.replace(/\r\n?|\n/g, "");
   const liveValue = target.value;
   const start = Math.min(editSelection.value.start, liveValue.length);
   const end = Math.min(editSelection.value.end, liveValue.length);
   const available =
     props.maxlength === undefined
-      ? replacement.length
+      ? normalized.length
       : Math.max(0, props.maxlength - (liveValue.length - (end - start)));
-  const inserted = replacement.slice(0, available);
+  const inserted = normalized.slice(0, available);
   target.value = `${liveValue.slice(0, start)}${inserted}${liveValue.slice(end)}`;
   target.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
   editValue.value = target.value;
