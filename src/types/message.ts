@@ -11,8 +11,8 @@ export interface MessageUser {
   avatarUrl?: string;
 }
 
-/** 私信中的歌曲、专辑或歌单摘要 */
-export type MessageResourceKind = "song" | "album" | "playlist";
+/** 私信中的歌曲、专辑、歌单或 MV 摘要 */
+export type MessageResourceKind = "song" | "album" | "playlist" | "mv";
 
 export interface MessageResource {
   title: string;

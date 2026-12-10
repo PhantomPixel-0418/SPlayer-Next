@@ -95,10 +95,12 @@ const toResource = (value: unknown, kind?: MessageResourceKind): MessageResource
         ? "album"
         : resourceType === "playlist" || resourceType === "songlist"
           ? "playlist"
-          : undefined);
+          : resourceType === "mv"
+            ? "mv"
+            : undefined);
   const album = firstRecord(resource.album, resource.al);
   const artist = firstRecord(resource.artist);
-  const title = firstString(resource.name, resource.title, resource.resourceName);
+  const title = firstString(resource.name, resource.title, resource.resourceName, resource.mvName);
   if (!title) return undefined;
   const subtitle = firstString(
     resource.subtitle,
@@ -106,6 +108,7 @@ const toResource = (value: unknown, kind?: MessageResourceKind): MessageResource
     artist?.name,
     artistNames(resource.artists),
     artistNames(resource.ar),
+    resource.artistName,
   );
   const imageUrl = withPicSize(
     firstString(
@@ -115,6 +118,10 @@ const toResource = (value: unknown, kind?: MessageResourceKind): MessageResource
       resource.imageUrl,
       album?.picUrl,
       album?.coverImgUrl,
+      resource.cover,
+      resource.pic,
+      resource.imgurl,
+      resource.imgurl16v9,
     ),
     128,
   );
@@ -123,7 +130,8 @@ const toResource = (value: unknown, kind?: MessageResourceKind): MessageResource
     resource.resourceId ??
     resource.songId ??
     resource.albumId ??
-    resource.playlistId;
+    resource.playlistId ??
+    (resolvedKind === "mv" ? (resource.mvId ?? resource.videoId) : undefined);
   const id =
     typeof rawId === "number" && Number.isFinite(rawId)
       ? String(rawId)
@@ -178,17 +186,37 @@ const payloadDetails = (
     ["song", payload.song],
     ["album", payload.album],
     ["playlist", payload.playlist],
+    ["mv", payload.mv],
     ["song", general?.song],
     ["album", general?.album],
     ["playlist", general?.playlist],
+    ["mv", general?.mv],
     ["song", content?.song],
     ["album", content?.album],
     ["playlist", content?.playlist],
+    ["mv", content?.mv],
     ["song", nestedMessage?.song],
     ["album", nestedMessage?.album],
     ["playlist", nestedMessage?.playlist],
+    ["mv", nestedMessage?.mv],
   ];
   const typedResource = typedResources.find(([, candidate]) => parseRecord(candidate));
+  /**
+   * 顶层仅有 mvId/videoId 而没有独立 mv 记录时，载荷本身就是 MV 资源；
+   * 作为最后的兜底，并清掉通用 id 字段避免覆盖 MV id
+   */
+  const mvId = firstNumber(payload.mvId) || firstNumber(payload.videoId);
+  const mvPayload =
+    mvId > 0
+      ? {
+          ...payload,
+          id: mvId,
+          resourceId: undefined,
+          songId: undefined,
+          albumId: undefined,
+          playlistId: undefined,
+        }
+      : undefined;
   const resourceValue =
     typedResource?.[1] ??
     payload.program ??
@@ -196,7 +224,8 @@ const payloadDetails = (
     payload.resource ??
     general?.resource ??
     content?.resource ??
-    nestedMessage?.resource;
+    nestedMessage?.resource ??
+    mvPayload;
   const resourceType = firstString(
     payload.resourceType,
     payload.type,
@@ -212,8 +241,13 @@ const payloadDetails = (
         ? "album"
         : resourceType === "playlist" || resourceType === "songlist"
           ? "playlist"
-          : undefined;
-  const resource = toResource(resourceValue, typedResource?.[0] ?? inferredKind);
+          : resourceType === "mv"
+            ? "mv"
+            : undefined;
+  const resource = toResource(
+    resourceValue,
+    typedResource?.[0] ?? (mvPayload && resourceValue === mvPayload ? "mv" : inferredKind),
+  );
   const image = toImage(
     payload.image,
     payload.pic,

@@ -22,7 +22,7 @@ import type {
 } from "@/types/message";
 import { formatMessageTime } from "@/utils/format/message-time";
 import { splitMessageLinks } from "@/utils/format/message-links";
-import { navigateToAlbum, navigateToPlaylist } from "@/utils/navigate";
+import { navigateToAlbum, navigateToPlaylist, navigateToVideo } from "@/utils/navigate";
 import { openExternal } from "@/utils/url";
 
 const props = defineProps<{
@@ -507,6 +507,11 @@ const openMessageResource = async (resource: MessageResource): Promise<void> => 
   }
   if (resource.kind === "playlist") {
     navigateToPlaylist(resource.id, { source: "netease", name: resource.title });
+    emit("navigate");
+    return;
+  }
+  if (resource.kind === "mv") {
+    navigateToVideo(resource.id, "mv");
     emit("navigate");
     return;
   }
