@@ -57,6 +57,25 @@ const firstNumber = (...values: unknown[]): number => {
   return 0;
 };
 
+/**
+ * 归一化单个资源 ID 候选值
+ *
+ * 拒绝非有限数字、数值零（含 "0"/"0.0" 等数值字符串）以及空白字符串，
+ * 避免通用 id 的 0 值遮蔽有效的 mvId。
+ * @param value - 原始 ID 候选值
+ * @returns 可用的字符串 ID，不可用时返回空串
+ */
+const normalizeResourceId = (value: unknown): string => {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value !== 0 ? String(value) : "";
+  }
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  const number = Number(trimmed);
+  return Number.isFinite(number) && number === 0 ? "" : trimmed;
+};
+
 /** 读取多个未读字段中的最大值，兼容接口不同版本的字段位置 */
 const maxNumber = (...values: unknown[]): number =>
   Math.max(0, ...values.map((value) => firstNumber(value)));
@@ -125,24 +144,24 @@ const toResource = (value: unknown, kind?: MessageResourceKind): MessageResource
     ),
     128,
   );
-  const rawId =
-    resource.id ??
-    resource.resourceId ??
-    resource.songId ??
-    resource.albumId ??
-    resource.playlistId ??
-    (resolvedKind === "mv" ? (resource.mvId ?? resource.videoId) : undefined);
-  const id =
-    typeof rawId === "number" && Number.isFinite(rawId)
-      ? String(rawId)
-      : typeof rawId === "string"
-        ? rawId.trim()
-        : "";
+  const idCandidates: unknown[] = [
+    resource.id,
+    resource.resourceId,
+    resource.songId,
+    resource.albumId,
+    resource.playlistId,
+    ...(resolvedKind === "mv" ? [resource.mvId, resource.videoId] : []),
+  ];
+  let id = "";
+  for (const candidate of idCandidates) {
+    id = normalizeResourceId(candidate);
+    if (id) break;
+  }
   return {
     title,
     ...(subtitle ? { subtitle } : {}),
     ...(imageUrl ? { imageUrl } : {}),
-    ...(resolvedKind && id && id !== "0" ? { kind: resolvedKind, id } : {}),
+    ...(resolvedKind && id ? { kind: resolvedKind, id } : {}),
   };
 };
 

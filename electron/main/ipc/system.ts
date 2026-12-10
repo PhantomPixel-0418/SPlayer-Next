@@ -12,7 +12,7 @@ import { refreshTray } from "@main/services/tray";
 import { getThumbar } from "@main/services/thumbar";
 import { getMainWindow, focusMainWindow } from "@main/window";
 import { fetchBytes } from "@main/utils/fetchBytes";
-import { defaultCacheDir, logsDir } from "@main/utils/paths";
+import { defaultCacheDir, isPortableMode, logsDir } from "@main/utils/paths";
 import { consumePendingOrpheusUrl } from "@main/services/orpheus";
 import { consumePendingAudioFiles } from "@main/services/externalFile";
 import { testNetworkProxy } from "@main/utils/proxy";
@@ -34,8 +34,17 @@ const MAX_REMOTE_IMAGE_BYTES = 10 * 1024 * 1024;
 /** 预览文件保留时间，给外部查看器留出读取窗口 */
 const IMAGE_PREVIEW_RETENTION_MS = 5 * 60_000;
 
-/** 获取图片预览目录，放在应用缓存下避免使用共享临时目录 */
-const getImagePreviewDir = (): string => join(defaultCacheDir, "image-preview");
+/**
+ * 获取图片预览目录
+ *
+ * 便携模式的数据可能位于共享目录，交给外部查看器的预览改用系统按用户隔离的临时目录，
+ * 避免其他本机账户读取私信图片。
+ * @returns 图片预览目录
+ */
+const getImagePreviewDir = (): string =>
+  isPortableMode
+    ? join(app.getPath("temp"), "SPlayer-Next", "image-preview")
+    : join(defaultCacheDir, "image-preview");
 
 /**
  * 回收上次运行遗留的过期预览文件

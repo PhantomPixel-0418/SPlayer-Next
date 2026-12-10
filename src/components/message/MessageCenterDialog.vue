@@ -255,9 +255,8 @@ const loadPrivate = async (mode: LoadMode): Promise<void> => {
       privateThreads.value = mergePrivateThreads(items, privateThreads.value);
       consumedPrivateOffset += freshCount;
     }
-    /** 重叠刷新时保留尾部 more；但合并后达到容量上限时必须隐藏无效的加载入口 */
-    const hasCapacity =
-      privateThreads.value.length < MAX_LIST_ITEMS && consumedPrivateOffset < MAX_LIST_ITEMS;
+    /** 重叠刷新时保留尾部 more；容量只按已展示的会话数判断，重复会话合并去重后不再占用容量 */
+    const hasCapacity = privateThreads.value.length < MAX_LIST_ITEMS;
     more.private = hasCapacity
       ? mode === "refresh" && overlaps
         ? more.private
